@@ -1,0 +1,8 @@
+target
+*.app
+.DS_Store
+node_modules
+dist
+src-tauri/gen
+# chave privada que assina as licenças — nunca versionar
+.secrets
