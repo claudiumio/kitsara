@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Default Kitsara permissions: events, command invocation and notifications.",
   "windows": ["main"],
-  "permissions": ["core:default", "notification:default"]
+  "permissions": ["core:default", "core:window:allow-start-dragging", "notification:default"]
 }

@@ -633,7 +633,7 @@ export default function App() {
 
   if (!snapshot || !licenseReady || !settingsReady) {
     return (
-      <div className="relative isolate flex h-full items-center justify-center bg-bg">
+      <div data-tauri-drag-region className="relative isolate flex h-full items-center justify-center bg-bg">
         <Ambient enabled={settings.appearance.ambient} reactive={false} />
         <div className="w-[280px]">
           <div className="text-[11px] text-muted">Kitsara · Mac thermometer</div>
@@ -667,6 +667,7 @@ export default function App() {
   return (
     <div className="relative flex h-full bg-bg text-ink">
       <aside
+        data-tauri-drag-region
         className="flex shrink-0 flex-col overflow-hidden bg-side pt-10 transition-[width] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]"
         style={{ width: sidebarOpen ? 224 : 56 }}
       >
@@ -694,7 +695,10 @@ export default function App() {
           enabled={settings.appearance.ambient}
           reactive={settings.appearance.ambientReactive}
         />
-        <header className="flex items-end justify-between gap-6 border-b border-line px-9 pb-4 pt-10">
+        <header
+          data-tauri-drag-region
+          className="flex items-end justify-between gap-6 border-b border-line px-9 pb-4 pt-10"
+        >
           <div className="flex min-w-0 items-baseline gap-3">
             <h1 className="shrink-0 text-[16px] font-semibold tracking-[-0.01em] text-ink">{title}</h1>
             <p className="truncate text-[12px] text-muted">{subtitle}</p>
