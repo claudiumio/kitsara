@@ -53,7 +53,7 @@ pub struct Settings {
     pub appearance: AppearanceSettings = AppearanceSettings { accent: "#f04b2f", thermal: ThermalColors { normal: "#63c999", atencao: "#e3b152", quente: "#f08a4b", critico: "#ff533d" }, font: "editorial", motion: true, ambient: true, ambient_reactive: true }
     pub overview: OverviewSettings = OverviewSettings { customize: false, blocks: [] }
     pub tray: TraySettings = TraySettings { show_temperature: true, show_fox: true, animate_fox: true, reactive_fox: true, reactive_temperature: false }
-    pub license_key: str = ""
+    pub contributor: bool = false
     pub automatic_cleanup: bool = false
     pub ai_explanations: bool = true
     pub last_automatic_run: Option<u64> = Option.None
@@ -64,7 +64,7 @@ struct Presence {
     pub appearance: Option<AppearanceSettings> = Option.None
     pub overview: Option<OverviewSettings> = Option.None
     pub tray: Option<TraySettings> = Option.None
-    pub license_key: Option<str> = Option.None
+    pub contributor: Option<bool> = Option.None
     pub automatic_cleanup: Option<bool> = Option.None
     pub ai_explanations: Option<bool> = Option.None
     pub last_automatic_run: Option<u64> = Option.None
@@ -179,7 +179,7 @@ pub fn settings_normalize(raw: Settings) -> Settings {
             blocks: normalize_blocks(raw.overview.blocks.clone()),
         },
         tray: raw.tray,
-        license_key: raw.license_key.clone(),
+        contributor: raw.contributor,
         automatic_cleanup: raw.automatic_cleanup,
         ai_explanations: raw.ai_explanations,
         last_automatic_run: raw.last_automatic_run,
@@ -191,11 +191,17 @@ pub fn settings_default() -> Settings {
         appearance: AppearanceSettings { accent: "#f04b2f", thermal: ThermalColors { normal: "#63c999", atencao: "#e3b152", quente: "#f08a4b", critico: "#ff533d" }, font: "editorial", motion: true, ambient: true, ambient_reactive: true },
         overview: OverviewSettings { customize: false, blocks: default_blocks() },
         tray: TraySettings { show_temperature: true, show_fox: true, animate_fox: true, reactive_fox: true, reactive_temperature: false },
-        license_key: "",
+        contributor: false,
         automatic_cleanup: false,
         ai_explanations: true,
         last_automatic_run: Option.None,
     })
+}
+
+pub fn now_seconds() -> u64 needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    if ns <= 0i64 { return 0u64 }
+    (ns / 1000000000i64).to_u64()
 }
 
 pub const APP_IDENTIFIER: str = "br.com.claudio.kitsara"
@@ -238,10 +244,6 @@ fn storage_settings_file() -> str needs { std.sys.Env } {
     join_path(settings_dir(), STORAGE_SETTINGS_FILE.clone())
 }
 
-fn legacy_license_file() -> str needs { std.sys.Env } {
-    join_path(settings_dir(), "license.key")
-}
-
 fn settings_from_text(text: str) -> Settings {
     let presence = std.json.decode<Presence>(text.clone()) catch { std.json.Bad { .. } => return settings_default() }
     let defaults = settings_default()
@@ -252,7 +254,7 @@ fn settings_from_text(text: str) -> Settings {
         appearance: mut_appearance,
         overview: mut_overview,
         tray: mut_tray,
-        license_key: defaults.license_key,
+        contributor: defaults.contributor,
         automatic_cleanup: defaults.automatic_cleanup,
         ai_explanations: defaults.ai_explanations,
         last_automatic_run: defaults.last_automatic_run,
@@ -278,8 +280,8 @@ fn settings_from_text(text: str) -> Settings {
             }
         }
     }
-    match presence.license_key {
-        .Some(v) => { mut_raw.license_key = v }
+    match presence.contributor {
+        .Some(v) => { mut_raw.contributor = v }
         .None => {}
     }
     match presence.automatic_cleanup {
@@ -312,12 +314,6 @@ pub fn settings_load() -> Settings needs { std.sys.Fs, std.sys.Env } {
     let path = settings_file()
     let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
     let loaded = if text == "" { settings_default() } else { settings_from_text(text) }
-    if loaded.license_key == "" {
-        let legacy = legacy_license_file()
-        let key = std.sys.Fs.read_text(legacy) catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
-        let trimmed = std.text.trim(key)
-        if trimmed != "" { loaded.license_key = trimmed }
-    }
     match storage_settings_load() {
         .Some(st) => {
             loaded.automatic_cleanup = st.automatic_cleanup
@@ -345,7 +341,7 @@ pub fn settings_save(s: Settings) -> bool needs { std.sys.Fs, std.sys.Env } {
         appearance: normalized.appearance.clone(),
         overview: normalized.overview.clone(),
         tray: normalized.tray,
-        license_key: normalized.license_key.clone(),
+        contributor: normalized.contributor,
         automatic_cleanup: normalized.automatic_cleanup,
         ai_explanations: normalized.ai_explanations,
         last_automatic_run: normalized.last_automatic_run,
@@ -357,23 +353,5 @@ pub fn settings_save(s: Settings) -> bool needs { std.sys.Fs, std.sys.Env } {
     })
     let app_ok = write_text(settings_file(), app_text)
     let store_ok = write_text(storage_settings_file(), storage_text)
-    if normalized.license_key != "" {
-        let _ = write_text(legacy_license_file(), normalized.license_key.clone())
-    }
     app_ok && store_ok
-}
-
-pub fn settings_license_key(s: Settings) -> Option<str> {
-    if s.license_key == "" { Option<str>.None } else { Option<str>.Some(s.license_key.clone()) }
-}
-
-pub fn settings_remove_legacy_license() -> bool needs { std.sys.Fs, std.sys.Env } {
-    let path = legacy_license_file()
-    let ok = try {
-        std.sys.Fs.remove(path)?
-        true
-    } catch {
-        std.sys.IoError { kind } => kind is .NotFound
-    }
-    ok
 }

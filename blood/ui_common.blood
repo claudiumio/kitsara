@@ -51,24 +51,6 @@ pub fn status_dot(status: ThermalStatus) -> str {
     }
 }
 
-pub fn license_hint(state: LicenseState) -> str {
-    match state {
-        .Active => "active"
-        .Expired => "expired"
-        .Invalid => "invalid"
-        .None => "activate"
-    }
-}
-
-pub fn license_state_color(state: LicenseState) -> ui.Color {
-    match state {
-        .Active => ui.Color.srgb(0x63u8, 0xc9u8, 0x99u8, 1.0)
-        .Expired => ui.Color.srgb(0xe3u8, 0xb1u8, 0x52u8, 1.0)
-        .Invalid => ui.Color.srgb(0xffu8, 0x53u8, 0x3du8, 1.0)
-        .None => ui.Color.srgb(0x71u8, 0x71u8, 0x7au8, 1.0)
-    }
-}
-
 pub fn accent_presets() -> Vec<str> {
     ["#f04b2f", "#e3a33f", "#4fbf8f", "#5c9fe0", "#9c8cf2", "#e26d9b", "#d8cbb6"]
 }
@@ -354,10 +336,12 @@ pub fn draw_settings_icon(mut c: ui.canvas.Ctx, kind: u64, ink: ui.Color) {
         c.line(ui.canvas.Pt.new(7.5, 9.6), ui.canvas.Pt.new(7.5, 12.6), st)
         c.line(ui.canvas.Pt.new(4.7, 12.6), ui.canvas.Pt.new(10.3, 12.6), st)
     } else if kind == 3u64 {
-        c.arc(ui.canvas.Pt.new(4.7, 7.5), 3.0, 0.0, 6.28318, st)
-        c.line(ui.canvas.Pt.new(7.7, 7.5), ui.canvas.Pt.new(13.3, 7.5), st)
-        c.line(ui.canvas.Pt.new(10.7, 7.5), ui.canvas.Pt.new(10.7, 10.1), st)
-        c.line(ui.canvas.Pt.new(12.9, 7.5), ui.canvas.Pt.new(12.9, 9.5), st)
+        c.quad_bezier(ui.canvas.Pt.new(7.5, 12.9), ui.canvas.Pt.new(2.6, 9.6), ui.canvas.Pt.new(2.6, 5.4), st)
+        c.quad_bezier(ui.canvas.Pt.new(2.6, 5.4), ui.canvas.Pt.new(2.6, 2.9), ui.canvas.Pt.new(5.0, 2.6), st)
+        c.quad_bezier(ui.canvas.Pt.new(5.0, 2.6), ui.canvas.Pt.new(6.7, 2.5), ui.canvas.Pt.new(7.5, 4.6), st)
+        c.quad_bezier(ui.canvas.Pt.new(7.5, 4.6), ui.canvas.Pt.new(8.3, 2.5), ui.canvas.Pt.new(10.0, 2.6), st)
+        c.quad_bezier(ui.canvas.Pt.new(10.0, 2.6), ui.canvas.Pt.new(12.4, 2.9), ui.canvas.Pt.new(12.4, 5.4), st)
+        c.quad_bezier(ui.canvas.Pt.new(12.4, 5.4), ui.canvas.Pt.new(12.4, 9.6), ui.canvas.Pt.new(7.5, 12.9), st)
     }
 }
 

@@ -54,8 +54,6 @@ fn ui_test_state() -> AppState {
     let thermal_atencao_input = settings.appearance.thermal.atencao.clone()
     let thermal_quente_input = settings.appearance.thermal.quente.clone()
     let thermal_critico_input = settings.appearance.thermal.critico.clone()
-    let runtime = license_runtime_new()
-    let license = runtime_status(runtime.clone(), Option<str>.None, now)
     AppState {
         logo: ui.ImageId.none(),
         snap: ui_test_snapshot(),
@@ -65,17 +63,12 @@ fn ui_test_state() -> AppState {
         sensor_filter: SensorFilter.All,
         sensor_query: "",
         settings,
-        license,
-        license_runtime: runtime,
-        license_pending: [],
-        license_email: "",
-        license_code: "",
-        license_code_sent: false,
-        license_verify_pending: false,
-        license_account: account_view_empty(),
-        license_account_status: 0u8,
-        license_input: "",
-        license_message: "",
+        contributor_pending: [],
+        contributor_email: "",
+        contributor_code: "",
+        contributor_code_sent: false,
+        contributor_verify_pending: false,
+        contributor_message: "",
         storage_scan: Option<StorageScan>.None,
         storage_selected: [],
         storage_message: "",
@@ -109,56 +102,76 @@ fn ui_test_state() -> AppState {
     }
 }
 
-test "duplicate license verification is ignored while pending" {
+test "duplicate contributor verification is ignored while pending" {
     provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess, std.sys.Random.Live } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/test/.config")
         std.sys.Env.Test.set("XDG_DATA_HOME", "/home/test/.local/share")
         let app = ui_test_state()
-        app.license_email = "owner@example.com".clone()
-        app.license_code = "123456".clone()
+        app.contributor_email = "owner@example.com".clone()
+        app.contributor_code = "123456".clone()
         let c1 = ui.Cmds.new<Msg>()
-        let c1 = on(mut app, move Msg.VerifyLicenseCode, move c1)
+        let c1 = on(mut app, move Msg.VerifyContributorCode, move c1)
         assert c1.is_empty()
-        assert app.license_verify_pending
-        assert app.license_pending.len() == 1u64
+        assert app.contributor_verify_pending
+        assert app.contributor_pending.len() == 1u64
         let c2 = ui.Cmds.new<Msg>()
-        let c2 = on(mut app, move Msg.VerifyLicenseCode, move c2)
+        let c2 = on(mut app, move Msg.VerifyContributorCode, move c2)
         assert c2.is_empty()
-        assert app.license_pending.len() == 1u64
-        assert app.license_message == "Signing in..."
-        let runtime = app.license_runtime.clone()
-        let _ = apply_license_event(mut app, move LicenseEvent.CodeVerified {
-            runtime,
-            result: LicResult<LicenseStatus>.Err { error: LicErr.Network },
-            account: Option<LicResult<AccountView>>.None,
-            at: 1700000001u64,
+        assert app.contributor_pending.len() == 1u64
+        assert app.contributor_message == "Checking code..."
+        let _ = apply_contributor_event(mut app, move ContributorEvent.CodeVerified {
+            result: VerifyOutcome.InvalidCode,
         })
-        assert !app.license_verify_pending
-        assert app.license_pending.len() == 1u64
+        assert !app.contributor_verify_pending
+        assert !app.settings.contributor
+        assert app.contributor_pending.len() == 1u64
+        assert app.contributor_message.contains("wrong or has expired")
     }
 }
 
-test "license success clears code and verification pending state" {
+test "contributor success saves the flag and clears code state" {
     provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess, std.sys.Random.Live } {
         std.sys.Env.Test.set("HOME", "/home/test")
         std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/test/.config")
         std.sys.Env.Test.set("XDG_DATA_HOME", "/home/test/.local/share")
         let app = ui_test_state()
-        app.license_code = "123456".clone()
-        app.license_code_sent = true
-        app.license_verify_pending = true
-        let runtime = app.license_runtime.clone()
-        let _ = apply_license_event(mut app, move LicenseEvent.CodeVerified {
-            runtime,
-            result: LicResult<LicenseStatus>.Ok { value: license_status_empty(.None) },
-            account: Option<LicResult<AccountView>>.Some(LicResult<AccountView>.Ok { value: account_view_empty() }),
-            at: 1700000001u64,
+        app.contributor_code = "123456".clone()
+        app.contributor_code_sent = true
+        app.contributor_verify_pending = true
+        let _ = apply_contributor_event(mut app, move ContributorEvent.CodeVerified {
+            result: VerifyOutcome.Contributor,
         })
-        assert !app.license_verify_pending
-        assert app.license_code == ""
-        assert !app.license_code_sent
-        assert app.license_message.starts_with("Signed in.")
+        assert !app.contributor_verify_pending
+        assert app.contributor_code == ""
+        assert !app.contributor_code_sent
+        assert app.settings.contributor
+        assert app.contributor_message.starts_with("Thank you")
+        assert settings_load().contributor
+    }
+}
+
+test "contributor request code validates email and marks code as sent" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess, std.sys.Random.Live } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/test/.config")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/test/.local/share")
+        let app = ui_test_state()
+        app.contributor_email = "  Owner@Example.com  ".clone()
+        let c1 = ui.Cmds.new<Msg>()
+        let c1 = on(mut app, move Msg.RequestContributorCode, move c1)
+        assert c1.is_empty()
+        assert app.contributor_pending.len() == 1u64
+        assert app.contributor_message == "Sending code..."
+        match app.contributor_pending[0u64] {
+            .RequestCode { email } => assert email == "owner@example.com"
+            _ => assert false
+        }
+        let _ = apply_contributor_event(mut app, move ContributorEvent.CodeRequested {
+            result: RequestOutcome.Sent,
+        })
+        assert app.contributor_code_sent
+        assert app.contributor_message.contains("6-digit code")
     }
 }
 

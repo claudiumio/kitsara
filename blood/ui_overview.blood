@@ -71,14 +71,6 @@ fn field_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
     })
 }
 
-pub fn lite_mode(license: LicenseStatus) -> bool {
-    if license.state is .Active { return false }
-    if license.state is .Expired {
-        return license.source is .Some { value: .Kitsara2 } || license.source is .Some(.Kitsara2)
-    }
-    true
-}
-
 fn pressure_label(p: ThermalPressure) -> str {
     p.label()
 }
@@ -1308,72 +1300,6 @@ pub fn draw_power(mut v: ui.View<Msg>, s: AppState) {
                     power_meter_row(mut v, t, "fan-${fi}", fan.name.clone(), value, frac, false, accent, fi + 1u64 < p.fans.len())
                     fi += 1u64
                 }
-            }
-        }
-    }
-}
-
-pub fn draw_lite_overview(mut v: ui.View<Msg>, s: AppState) {
-    let t = kitsara_theme(s.settings.appearance.clone())
-    let appearance = s.settings.appearance.clone()
-    let accent = accent_color(appearance.clone())
-    let status_thermal = thermal_color(appearance.clone(), s.snap.status)
-    let temp = s.snap.general_c
-    let has_reading = temp is .Some(_)
-    let badge_color = if has_reading { status_thermal } else { faint_color() }
-    let badge_label = if has_reading { s.snap.status.label() } else { "No reading".clone() }
-    let advice = match temp {
-        .Some(_) => s.snap.status.advice(),
-        .None => "No temperature reading from this machine. It is not publishing a sensor Kitsara can read.".clone()
-    }
-    let primary = v.style(ui.Style {
-        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(hex_color("#170b08".clone())), radius: 0.0,
-        bg: .Some(accent), hover_opacity: .Some(0.88), pressed_opacity: .Some(0.78), animate: true,
-        pad: ui.Insets.xy(16.0, 10.0),
-    })
-    v.row("lite-wrap", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Start }) { mut v =>
-        v.col("lite-overview", ui.Box { w: .Fixed { pt: 560.0 }, h: .Hug, align: .Center, gap: 0.0 }) { mut v =>
-            let cap = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
-            v.text("lite-cap", "Overall temperature", cap)
-            v.spacer("lite-gap1", .Hug, .Fixed { pt: 8.0 })
-            let big = v.style(ui.Style { font: ui.Font.sized(132.0, on_face(appearance.clone(), ui.FACE_MEDIUM)), color: .Some(t.text), text_trim: ui.TextTrim.Cap })
-            let unit = v.style(ui.Style {
-                font: ui.Font.sized(26.0, on_face(appearance.clone(), ui.FACE_REGULAR)), color: .Some(t.muted), text_trim: ui.TextTrim.Cap,
-            })
-            let temp_w = match temp {
-                .Some(_) => temp_display_width(temp, 132.0) + 4.0,
-                .None => 132.0
-            }
-            v.row("lite-temp-row", ui.Box { gap: 10.0, w: .Hug, h: .Hug, align: .Baseline, justify: .Center }) { mut v =>
-                v.text_box("lite-temp", fmt_opt_temp_value(temp), .Fixed { pt: temp_w }, .Hug, big)
-                v.text_box("lite-unit", "°C", .Hug, .Hug, unit)
-            }
-            v.spacer("lite-gap2", .Hug, .Fixed { pt: 16.0 })
-            let sc = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(badge_color) })
-            let dot = v.style(ui.Style { bg: .Some(badge_color) })
-            v.row("lite-status-row", ui.Box { gap: 8.0, w: .Hug, h: .Hug, align: .Center }) { mut v =>
-                v.rect("lite-status-dot", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
-                v.text("lite-status", badge_label, sc)
-            }
-            v.spacer("lite-gap3", .Hug, .Fixed { pt: 10.0 })
-            let advice_style = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(muted_color()), text_align: .Some(ui.TextAlign.Center) })
-            settings_paragraph(mut v, "lite-advice", advice, 540.0, 78u64, advice_style)
-            if temp is .Some(v0) {
-                v.spacer("lite-gap4", .Hug, .Fixed { pt: 32.0 })
-                draw_gauge(mut v, "lite-gauge", 560.0, v0, status_thermal, track_color(), faint_color())
-            }
-            v.spacer("lite-gap5", .Hug, .Fixed { pt: 40.0 })
-            let hr = v.style(ui.Style { bg: .Some(line_color(0.09)) })
-            v.rect("lite-div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
-            v.spacer("lite-gap6", .Hug, .Fixed { pt: 20.0 })
-            v.row("lite-unlock-row", ui.Box { gap: 24.0, h: .Hug, align: .Center, w: .Fill }) { mut v =>
-                v.col("lite-unlock-copy", ui.Box { gap: 6.0, w: .Fill }) { mut v =>
-                    let ut = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(ink_color()) })
-                    let ud = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
-                    v.text("lite-unlock-t", "Unlock every section", ut)
-                    v.text_box("lite-unlock-d", "A license adds per-core temperatures, top processes, every sensor, and power, battery and memory readings.", .Fill, .Hug, ud)
-                }
-                v.button_styled("lite-unlock-btn", "Activate license", primary, Msg.OpenSettings { section: .License })
             }
         }
     }

@@ -1,0 +1,270 @@
+namespace kitsara
+
+pub const DEFAULT_SITE_URL: str = "https://kitsara.app"
+const REQUEST_PATH: str = "/api/contributor/request"
+const VERIFY_PATH: str = "/api/contributor/verify"
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+struct EmailBody {
+    pub email: str,
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+struct VerifyBody {
+    pub email: str,
+    pub code: str,
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+struct RequestResponse {
+    pub ok: bool,
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+struct VerifyResponse {
+    pub contributor: bool,
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+struct ErrorBody {
+    pub error: str,
+}
+
+@derive(Copy, Eq) pub enum ContributorErr {
+    InvalidEmail
+    InvalidCode
+    RateLimited
+    DeliveryUnavailable
+    Network
+    Config
+    InvalidResponse
+    RequestFailed
+    Server
+}
+
+pub enum RequestOutcome {
+    Sent
+    Err { error: ContributorErr }
+}
+
+pub enum VerifyOutcome {
+    Contributor
+    InvalidCode
+    Err { error: ContributorErr }
+}
+
+pub fn friendly_contributor_error(error: ContributorErr) -> str {
+    match error {
+        .InvalidEmail => "Enter a valid email address."
+        .InvalidCode => "That code is wrong or has expired. Request a new code and try again."
+        .RateLimited => "Too many attempts. Wait a few minutes and try again."
+        .DeliveryUnavailable => "Code delivery is unavailable right now. Try again later."
+        .Network => "Couldn't reach the Kitsara site. Check your connection and try again."
+        .Config => "The Kitsara site address is invalid."
+        .InvalidResponse => "The Kitsara site sent an unexpected response. Try again later."
+        .RequestFailed => "The request was rejected. Check the email and try again."
+        .Server => "The Kitsara site couldn't answer right now. Try again shortly."
+    }
+}
+
+pub fn normalize_email(raw: str) -> str {
+    std.text.lower(std.text.trim(raw))
+}
+
+pub fn sanitize_contributor_code(value: str) -> str {
+    let out = ""
+    for ch in value.chars() {
+        if ch >= 48u32 && ch <= 57u32 && out.len < 6u64 {
+            std.text.push_u64(mut out, (ch - 48u32).to_u64())
+        }
+    }
+    out
+}
+
+fn validate_site_url(raw: str) -> Option<str> {
+    let trimmed = raw.trim().clone()
+    let no_slash = if trimmed.ends_with("/") { trimmed[0..trimmed.len - 1u64].clone() } else { trimmed.clone() }
+    if no_slash == "" || no_slash.contains(" ") || no_slash.contains("\n") || no_slash.contains("\r") || no_slash.contains("\t") || no_slash.contains("?") || no_slash.contains("#") || no_slash.contains("@") {
+        return Option<str>.None
+    }
+    if no_slash.starts_with("https://") {
+        let rest = no_slash[8u64..no_slash.len].clone()
+        if rest == "" || rest.starts_with("/") { return Option<str>.None }
+        let host = std.text.split(rest, "/")[0u64].clone()
+        if host == "" { return Option<str>.None }
+        return Option<str>.Some(no_slash)
+    }
+    if no_slash.starts_with("http://") {
+        let rest = no_slash[7u64..no_slash.len].clone()
+        if rest == "" || rest.starts_with("/") { return Option<str>.None }
+        let host = std.text.split(rest, "/")[0u64].clone()
+        let loopback = host == "localhost" || host == "127.0.0.1" || host == "[::1]"
+        if loopback { return Option<str>.Some(no_slash) }
+        if host.starts_with("localhost:") || host.starts_with("127.0.0.1:") || host.starts_with("[::1]:") {
+            let idx = if host.starts_with("localhost:") { 10u64 } else if host.starts_with("127.0.0.1:") { 10u64 } else { 6u64 }
+            let port = host[idx..host.len].clone()
+            if port == "" { return Option<str>.None }
+            let i = 0u64
+            while i < port.len {
+                let b = port.byte(i)
+                if b < 48u8 || b > 57u8 { return Option<str>.None }
+                i += 1u64
+            }
+            return Option<str>.Some(no_slash)
+        }
+        return Option<str>.None
+    }
+    Option<str>.None
+}
+
+pub fn contributor_base_url() -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var("KITSARA_SITE_URL") {
+        .Some(raw) => if raw.trim() == "" { validate_site_url(DEFAULT_SITE_URL.clone()) } else { validate_site_url(raw) }
+        .None => validate_site_url(DEFAULT_SITE_URL.clone())
+    }
+}
+
+enum HttpOutcome { Ok { status: u64, body: str }, Network, Config, BadResponse }
+
+fn curl_config_escape(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < value.len {
+        let b = value.byte(i)
+        if b == 34u8 { out.push_str("\\\"".clone()) }
+        else if b == 92u8 { out.push_str("\\\\".clone()) }
+        else if b == 10u8 { out.push_str("\\n".clone()) }
+        else if b == 13u8 { out.push_str("\\r".clone()) }
+        else if b == 9u8 { out.push_str("\\t".clone()) }
+        else { out.push_byte(b) }
+        i += 1u64
+    }
+    out.into_str() catch { std.Malformed { .. } => "".clone() }
+}
+
+fn curl_body_config(body: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("header = \"Content-Type: application/json\"\n".clone())
+    out.push_str("data-raw = \"".clone())
+    out.push_str(curl_config_escape(body))
+    out.push_str("\"\n".clone())
+    out.into_str() catch { std.Malformed { .. } => "".clone() }
+}
+
+fn http_post(path: str, body: str) -> HttpOutcome needs { std.sys.Process, std.sys.Env } {
+    let base = match contributor_base_url() { .Some(b) => b, .None => return .Config }
+    let config = curl_body_config(body)
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "10")
+    std.sys.arg(mut cmd, "-X")
+    std.sys.arg(mut cmd, "POST".clone())
+    std.sys.arg(mut cmd, "-K")
+    std.sys.arg(mut cmd, "-")
+    std.sys.arg(mut cmd, "-w")
+    std.sys.arg(mut cmd, "\nKITSARA_STATUS:%{http_code}")
+    std.sys.arg(mut cmd, "${base}${path}")
+    std.sys.timeout(mut cmd, 12000000000u64)
+    let child = try { std.sys.spawn_stdin(cmd)? } catch { std.sys.IoError { .. } => return .Network }
+    let wrote = true
+    try {
+        std.sys.PipeChild.write_all(mut child, std.bytes.of_str(config))?
+    } catch { std.sys.IoError { .. } => { wrote = false } }
+    if !wrote {
+        std.sys.PipeChild.abort(move child)
+        return .Network
+    }
+    std.sys.PipeChild.close_stdin(mut child)
+    let collected = std.bytes.Bytes.new()
+    let read_failed = false
+    let reading = true
+    while reading {
+        let step = try {
+            std.sys.PipeChild.read_some(mut child, mut collected)?
+        } catch {
+            std.sys.IoError { .. } => {
+                read_failed = true
+                0u64
+            }
+        }
+        if read_failed || step == 0u64 { reading = false }
+    }
+    if read_failed {
+        std.sys.PipeChild.abort(move child)
+        return .Network
+    }
+    let closed = try { std.sys.PipeChild.close(move child)? } catch { std.sys.IoError { .. } => return .Network }
+    if closed.timed_out { return .Network }
+    let stdout_text = std.bytes.Bytes.to_str(collected) catch { std.Malformed { .. } => return .BadResponse }
+    let parts = std.text.split(stdout_text, "\nKITSARA_STATUS:")
+    if parts.len() < 2u64 { return .Network }
+    let body_text = parts[0u64].clone()
+    let status_text = std.text.trim(parts[parts.len() - 1u64].clone())
+    let status = std.num.parse_u64(status_text) catch { std.Malformed { .. } => return .BadResponse, std.Overflow { .. } => return .BadResponse }
+    .Ok { status, body: body_text }
+}
+
+fn parse_error_code(status: u64, body: str) -> ContributorErr {
+    let code = std.json.decode<ErrorBody>(body) catch { std.json.Bad { .. } => ErrorBody { error: "" } }
+    if code.error == "invalid_email" { return .InvalidEmail }
+    if code.error == "invalid_code" { return .InvalidCode }
+    if code.error == "rate_limited" { return .RateLimited }
+    if code.error == "delivery_unavailable" { return .DeliveryUnavailable }
+    if status >= 500u64 { return .Server }
+    .RequestFailed
+}
+
+pub fn parse_request_outcome(status: u64, body: str) -> RequestOutcome {
+    if status == 202u64 {
+        let parsed = std.json.decode<RequestResponse>(body) catch { std.json.Bad { .. } => return RequestOutcome.Err { error: .InvalidResponse } }
+        if parsed.ok { return .Sent }
+        return RequestOutcome.Err { error: .InvalidResponse }
+    }
+    RequestOutcome.Err { error: parse_error_code(status, body) }
+}
+
+pub fn parse_verify_outcome(status: u64, body: str) -> VerifyOutcome {
+    if status == 200u64 {
+        let parsed = std.json.decode<VerifyResponse>(body.clone()) catch { std.json.Bad { .. } => return VerifyOutcome.Err { error: .InvalidResponse } }
+        if parsed.contributor { return .Contributor }
+        return VerifyOutcome.Err { error: .InvalidResponse }
+    }
+    let err = parse_error_code(status, body)
+    if err is .InvalidCode { return .InvalidCode }
+    VerifyOutcome.Err { error: err }
+}
+
+fn http_outcome_to_request(outcome: HttpOutcome) -> RequestOutcome {
+    match outcome {
+        .Ok { status, body } => parse_request_outcome(status, body)
+        .Network => RequestOutcome.Err { error: .Network }
+        .Config => RequestOutcome.Err { error: .Config }
+        .BadResponse => RequestOutcome.Err { error: .InvalidResponse }
+    }
+}
+
+fn http_outcome_to_verify(outcome: HttpOutcome) -> VerifyOutcome {
+    match outcome {
+        .Ok { status, body } => parse_verify_outcome(status, body)
+        .Network => VerifyOutcome.Err { error: .Network }
+        .Config => VerifyOutcome.Err { error: .Config }
+        .BadResponse => VerifyOutcome.Err { error: .InvalidResponse }
+    }
+}
+
+pub fn request_contributor_code(email: str) -> RequestOutcome needs { std.sys.Process, std.sys.Env } {
+    let normalized = normalize_email(email)
+    if normalized == "" { return RequestOutcome.Err { error: .InvalidEmail } }
+    let body = std.json.encode(EmailBody { email: normalized })
+    http_outcome_to_request(http_post(REQUEST_PATH.clone(), body))
+}
+
+pub fn verify_contributor_code(email: str, code: str) -> VerifyOutcome needs { std.sys.Process, std.sys.Env } {
+    let normalized = normalize_email(email)
+    if normalized == "" { return VerifyOutcome.Err { error: .InvalidEmail } }
+    let clean = sanitize_contributor_code(code)
+    if clean.len != 6u64 { return VerifyOutcome.Err { error: .InvalidCode } }
+    let body = std.json.encode(VerifyBody { email: normalized, code: clean })
+    http_outcome_to_verify(http_post(VERIFY_PATH.clone(), body))
+}

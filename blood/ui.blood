@@ -3,7 +3,7 @@ namespace kitsara
 @derive(Copy, Eq) pub enum Tab { Overview, Cores, Processes, Sensors, Power, Storage, Settings }
 @derive(Copy, Eq) pub enum ProcessSort { Cpu, Memory, Name }
 @derive(Copy, Eq) pub enum SensorFilter { All, Cpu, Gpu, Ssd, Battery, Board, Other }
-@derive(Copy, Eq) pub enum SettingsSection { Appearance, Overview, MenuBar, License }
+@derive(Copy, Eq) pub enum SettingsSection { Appearance, Overview, MenuBar, Support }
 
 pub enum Msg {
     Quit
@@ -15,16 +15,10 @@ pub enum Msg {
     ProcessQuery { value: str }
     FilterSensors { filter: SensorFilter }
     SensorQuery { value: str }
-    LicenseChanged { value: str }
-    ActivateLicense
-    ClearLicense
-    LicenseEmailChanged { value: str }
-    LicenseCodeChanged { value: str }
-    RequestLicenseCode
-    VerifyLicenseCode
-    RefreshLicense
-    RemoveDevice { license_id: str, device_id: str }
-    SignOutLicense { all: bool }
+    ContributorEmailChanged { value: str }
+    ContributorCodeChanged { value: str }
+    RequestContributorCode
+    VerifyContributorCode
     ToggleAutoCleanup
     ToggleAIExplanations
     ToggleShowTemp
@@ -80,17 +74,12 @@ pub struct AppState {
     pub sensor_filter: SensorFilter
     pub sensor_query: str
     pub settings: Settings
-    pub license: LicenseStatus
-    pub license_runtime: LicenseRuntime
-    pub license_pending: Vec<LicenseCmd>
-    pub license_email: str
-    pub license_code: str
-    pub license_code_sent: bool
-    pub license_verify_pending: bool
-    pub license_account: AccountView
-    pub license_account_status: u8
-    pub license_input: str
-    pub license_message: str
+    pub contributor_pending: Vec<ContributorCmd>
+    pub contributor_email: str
+    pub contributor_code: str
+    pub contributor_code_sent: bool
+    pub contributor_verify_pending: bool
+    pub contributor_message: str
     pub storage_scan: Option<StorageScan>
     pub storage_selected: Vec<str>
     pub storage_message: str
@@ -156,15 +145,6 @@ fn tab_index(t: Tab) -> u64 {
     }
 }
 
-fn tab_available_lite(t: Tab) -> bool {
-    match t {
-        .Overview => true
-        .Storage => true
-        .Settings => true
-        _ => false
-    }
-}
-
 fn filter_matches(f: SensorFilter, g: SensorGroup) -> bool {
     match f {
         .All => true
@@ -174,15 +154,6 @@ fn filter_matches(f: SensorFilter, g: SensorGroup) -> bool {
         .Battery => g is .Battery
         .Board => g is .Board
         .Other => g is .Other
-    }
-}
-
-fn license_label(s: LicenseStatus) -> str {
-    match s.state {
-        .Active => "Active license"
-        .Expired => "Expired license"
-        .Invalid => "Invalid license"
-        .None => "Free mode"
     }
 }
 
@@ -241,15 +212,15 @@ fn tab_title(tab: Tab) -> str {
     }
 }
 
-fn tab_subtitle(tab: Tab, lite: bool) -> str {
+fn tab_subtitle(tab: Tab) -> str {
     match tab {
-        .Overview => if lite { "Overall temperature at a glance.".clone() } else { "Temperature, usage and power right now.".clone() }
+        .Overview => "Temperature, usage and power right now.".clone()
         .Cores => "Temperature and usage for each core.".clone()
         .Processes => "What's using CPU and memory right now.".clone()
         .Sensors => "Raw temperature sensors, grouped by chip region.".clone()
         .Power => "Power draw, clocks, fans, battery and memory.".clone()
         .Storage => "Find what is using disk space and clean it safely.".clone()
-        .Settings => "Appearance, Overview layout, menu bar and license.".clone()
+        .Settings => "Appearance, Overview layout, menu bar and support.".clone()
     }
 }
 
@@ -278,7 +249,7 @@ fn nav_count(tab: Tab, snap: Snapshot) -> Option<u64> {
     }
 }
 
-fn draw_sidebar(mut v: ui.View<Msg>, s: AppState, accent: ui.Color, status_ink: ui.Color, lite: bool) {
+fn draw_sidebar(mut v: ui.View<Msg>, s: AppState, accent: ui.Color, status_ink: ui.Color) {
     let appearance = s.settings.appearance.clone()
     let compact = s.sidebar_collapsed
     let side_style = v.style(ui.Style { bg: .Some(side_color()) })
@@ -301,7 +272,7 @@ fn draw_sidebar(mut v: ui.View<Msg>, s: AppState, accent: ui.Color, status_ink: 
     let count_idle = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_TABULAR_MONO), color: .Some(faint_color()) })
     let count_active = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_TABULAR_MONO), color: .Some(muted_color()) })
     let foot_label = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
-    let lic_style = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(license_state_color(s.license.state)) })
+    let contrib_style = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(accent) })
     let foot_row_style = v.style(ui.Style {
         bg: .Some(ui.Color.clear()), hover_bg: .Some(hex_color_alpha("#ffffff".clone(), 0.05)),
         pressed_opacity: .Some(0.86), animate: true,
@@ -331,10 +302,8 @@ fn draw_sidebar(mut v: ui.View<Msg>, s: AppState, accent: ui.Color, status_ink: 
             let items: [Tab; 7] = [Tab.Overview, Tab.Cores, Tab.Processes, Tab.Sensors, Tab.Power, Tab.Storage, Tab.Settings]
             for i in 0..7u64 {
                 let tab = items[i]
-                let show_item = if tab is .Settings { false } else if lite { tab is .Overview || tab is .Storage } else { true }
-                if show_item {
+                if !(tab is .Settings) {
                     let active = tab_index(tab) == tab_index(s.tab)
-                    let locked = tab is .Storage && !(s.license.state is .Active)
                     let icon_ink = if active { accent } else { hex_color_alpha("#f3ecdf".clone(), 0.35) }
                     let row_style = v.style(ui.Style {
                         bg: .Some(if active { side_active_color() } else { ui.Color.clear() }),
@@ -346,11 +315,6 @@ fn draw_sidebar(mut v: ui.View<Msg>, s: AppState, accent: ui.Color, status_ink: 
                         v.canvas_static("nav-icon-${i}", ui.Size { w: 17.0, h: 17.0 }, |mut c: ui.canvas.Ctx| {
                             draw_nav_icon(mut c, i, icon_ink)
                         })
-                        if locked {
-                            v.canvas_static("nav-lock-${i}", ui.Size { w: 10.0, h: 10.0 }, |mut c: ui.canvas.Ctx| {
-                                draw_lock_icon(mut c, faint_color(), 10.0)
-                            })
-                        }
                     }
                 }
             }
@@ -370,7 +334,9 @@ fn draw_sidebar(mut v: ui.View<Msg>, s: AppState, accent: ui.Color, status_ink: 
                     v.canvas_static("side-gear", ui.Size { w: 17.0, h: 17.0 }, |mut c: ui.canvas.Ctx| {
                         draw_nav_icon(mut c, 6u64, gear_ink)
                     })
-                    v.rect("side-lic-dot", ui.Box { style: dot_style, w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
+                    if s.settings.contributor {
+                        v.rect("side-contrib-dot", ui.Box { style: dot_style, w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
+                    }
                 }
             }
         } else {
@@ -412,36 +378,26 @@ fn draw_sidebar(mut v: ui.View<Msg>, s: AppState, accent: ui.Color, status_ink: 
                 let items: [Tab; 6] = [Tab.Overview, Tab.Cores, Tab.Processes, Tab.Sensors, Tab.Power, Tab.Storage]
                 for i in 0..6u64 {
                     let tab = items[i]
-                    let show_item = !lite || tab is .Overview || tab is .Storage
-                    if show_item {
-                        let active = tab_index(tab) == tab_index(s.tab)
-                        let locked = tab is .Storage && !(s.license.state is .Active)
-                        let icon_ink = if active { accent } else { hex_color_alpha("#f3ecdf".clone(), 0.55) }
-                        let row_style = v.style(ui.Style {
-                            bg: .Some(if active { side_active_color() } else { ui.Color.clear() }),
-                            hover_bg: .Some(if active { side_active_color() } else { hex_color_alpha("#ffffff".clone(), 0.06) }),
-                            pressed_opacity: .Some(0.86), animate: true,
+                    let active = tab_index(tab) == tab_index(s.tab)
+                    let icon_ink = if active { accent } else { hex_color_alpha("#f3ecdf".clone(), 0.55) }
+                    let row_style = v.style(ui.Style {
+                        bg: .Some(if active { side_active_color() } else { ui.Color.clear() }),
+                        hover_bg: .Some(if active { side_active_color() } else { hex_color_alpha("#ffffff".clone(), 0.06) }),
+                        pressed_opacity: .Some(0.86), animate: true,
+                    })
+                    v.row("nav-${i}", ui.Box {
+                        style: row_style, w: .Fill, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center,
+                        pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 0.0, specified: true },
+                    }) { mut v =>
+                        v.on_click(Msg.Tab { tab })
+                        v.canvas_static("nav-icon-${i}", ui.Size { w: 17.0, h: 17.0 }, |mut c: ui.canvas.Ctx| {
+                            draw_nav_icon(mut c, i, icon_ink)
                         })
-                        v.row("nav-${i}", ui.Box {
-                            style: row_style, w: .Fill, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center,
-                            pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 0.0, specified: true },
-                        }) { mut v =>
-                            v.on_click(Msg.Tab { tab })
-                            v.canvas_static("nav-icon-${i}", ui.Size { w: 17.0, h: 17.0 }, |mut c: ui.canvas.Ctx| {
-                                draw_nav_icon(mut c, i, icon_ink)
-                            })
-                            v.text("nav-label-${i}", tab_title(tab), if active { body_active } else { body_idle })
-                            v.space()
-                            if locked {
-                                v.canvas_static("nav-lock-${i}", ui.Size { w: 12.0, h: 12.0 }, |mut c: ui.canvas.Ctx| {
-                                    draw_lock_icon(mut c, faint_color(), 12.0)
-                                })
-                            } else {
-                                match nav_count(tab, s.snap.clone()) {
-                                    .Some(count) => v.text("nav-count-${i}", "${count}", if active { count_active } else { count_idle }),
-                                    .None => {}
-                                }
-                            }
+                        v.text("nav-label-${i}", tab_title(tab), if active { body_active } else { body_idle })
+                        v.space()
+                        match nav_count(tab, s.snap.clone()) {
+                            .Some(count) => v.text("nav-count-${i}", "${count}", if active { count_active } else { count_idle }),
+                            .None => {}
                         }
                     }
                 }
@@ -478,11 +434,12 @@ fn draw_sidebar(mut v: ui.View<Msg>, s: AppState, accent: ui.Color, status_ink: 
                     })
                     v.text("side-settings-label", "Settings", foot_label)
                     v.space()
-                    let lic_col = license_state_color(s.license.state)
-                    let lic_dot = v.style(ui.Style { bg: .Some(lic_col) })
-                    v.row("side-license-badge", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                        v.rect("side-license-dot", ui.Box { style: lic_dot, w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
-                        v.text("side-license-hint", license_hint(s.license.state), lic_style)
+                    if s.settings.contributor {
+                        let contrib_dot = v.style(ui.Style { bg: .Some(accent) })
+                        v.row("side-contrib-badge", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            v.rect("side-contrib-dot", ui.Box { style: contrib_dot, w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
+                            v.text("side-contrib-hint", "Contributor", contrib_style)
+                        }
                     }
                 }
             }
@@ -510,7 +467,6 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
     let tab_idle = style_idle(mut v, t)
     let tab_active = style_active(mut v, t, accent)
     let field_style = style_field(mut v, t)
-    let lite = lite_mode(s.license.clone())
     let _ = (brand_unit, big, status_style)
     v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, Msg.OpenSettings { section: .Appearance })
     v.key(ui.KeyIn.Char { ch: 92u32 }, ui.Mods { cmd: true }, Msg.ToggleSidebar)
@@ -527,7 +483,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
             draw_ambient_grid(mut c, amb_app.clone(), amb_status)
         })
         v.row("shell", ui.Box { h: .Fill, w: .Fill, align: .Start }) { mut v =>
-            draw_sidebar(mut v, s.clone(), accent, ink, lite)
+            draw_sidebar(mut v, s.clone(), accent, ink)
             let header_title = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
             let header_sub = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
             let hw_primary = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO), color: .Some(muted_color()), text_align: .Some(ui.TextAlign.Right) })
@@ -550,7 +506,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                         v.text_box("hw-line1", hw1.clone(), .Hug, .Hug, hw_primary)
                     }
                     v.row("header-row-bottom", ui.Box { w: .Fill, h: .Hug, gap: 24.0, align: .Baseline, justify: .SpaceBetween }) { mut v =>
-                        v.text_box("header-subtitle", tab_subtitle(s.tab, lite), .Fill, .Hug, header_sub)
+                        v.text_box("header-subtitle", tab_subtitle(s.tab), .Fill, .Hug, header_sub)
                         v.text_box("hw-line2", hw2.clone(), .Hug, .Hug, hw_secondary)
                     }
                 }
@@ -572,13 +528,9 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                     }
                     match s.tab {
                         .Overview => {
-                            if lite {
-                                draw_lite_overview(mut v, s.clone())
-                            } else {
-                                v.scroll("overview-scroll", ui.Box { h: .Fill, w: .Fill, gap: 32.0 }, |mut v| {
-                                    draw_overview(mut v, s.clone())
-                                })
-                            }
+                            v.scroll("overview-scroll", ui.Box { h: .Fill, w: .Fill, gap: 32.0 }, |mut v| {
+                                draw_overview(mut v, s.clone())
+                            })
                         }
                         .Cores => {
                             v.scroll("cores-scroll", ui.Box { h: .Fill, w: .Fill, gap: 20.0 }, |mut v| {
@@ -785,27 +737,6 @@ fn draw_storage_tab(mut v: ui.View<Msg>, s: AppState, card: ui.StyleId, list: ui
     let stat_protected = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
     let stat_large = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(muted_color()) })
     let stat_label = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
-
-    if !(s.license.state is .Active) {
-        v.row("storage-locked-wrap", ui.Box { h: .Fill, w: .Fill, align: .Center, justify: .Center }) { mut v =>
-            let locked_style = v.style(ui.Style {
-                bg: .Some(panel_color()), border: .Some(line_color(0.09)), border_w: 1.0, radius: 0.0,
-                pad: ui.Insets.all(24.0),
-            })
-            v.col("storage-locked", ui.Box { style: locked_style, w: .Fixed { pt: 540.0 }, h: .Hug, gap: 10.0 }) { mut v =>
-                v.canvas_static("lock-icon", ui.Size { w: 24.0, h: 24.0 }, |mut c: ui.canvas.Ctx| {
-                    draw_lock_icon(mut c, accent, 24.0)
-                })
-                v.text_box("lock-title", "Storage is part of Kitsara", .Fill, .Hug, subhead)
-                settings_paragraph(mut v, "lock-copy", "See what is using space, clean caches safely, and keep personal files protected. Storage uses the same license as the rest of Kitsara. There is nothing else to buy.", 460.0, 83u64, text_muted)
-                v.row("lock-action-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
-                    storage_primary_button(mut v, "lock-settings", "Activate license", move Msg.OpenSettings { section: .License }, accent, false)
-                }
-                v.text_box("lock-hint", "Already have a key? Paste it in Settings, License.", .Fixed { pt: 460.0 }, .Hug, text_small)
-            }
-        }
-        return
-    }
 
     v.scroll("storage-scroll", ui.Box { h: .Fill, w: .Fill, gap: 12.0 }, |mut v| {
         let scan_opt = s.storage_scan.clone()
@@ -1340,7 +1271,6 @@ fn draw_storage_tab(mut v: ui.View<Msg>, s: AppState, card: ui.StyleId, list: ui
                 v.text_box("storage-auto-label", "Automatic cleanup", .Hug, .Hug, text_med)
                 v.text_box("storage-auto-note", "Weekly, only safe items. Off by default.", .Fill, .Hug, text_muted)
             }
-            v.button_styled("storage-license", "License settings", action_btn, Msg.OpenSettings { section: .License })
         }
     })
 }
@@ -1350,7 +1280,7 @@ fn section_button_label(section: SettingsSection) -> str {
         .Appearance => "Appearance"
         .Overview => "Overview"
         .MenuBar => "Menu bar"
-        .License => "License"
+        .Support => "Support Kitsara"
     }
 }
 
@@ -1359,7 +1289,7 @@ fn section_index(section: SettingsSection) -> u64 {
         .Appearance => 0u64
         .Overview => 1u64
         .MenuBar => 2u64
-        .License => 3u64
+        .Support => 3u64
     }
 }
 
@@ -1368,7 +1298,7 @@ fn section_from_index(i: u64) -> SettingsSection {
         0u64 => .Appearance
         1u64 => .Overview
         2u64 => .MenuBar
-        _ => .License
+        _ => .Support
     }
 }
 
@@ -1447,7 +1377,7 @@ fn settings_block_size_label(id: str, size: str) -> str {
 }
 
 fn settings_tab_width(i: u64) -> f32 {
-    if i == 0u64 { 100.0 } else if i == 1u64 { 84.0 } else if i == 2u64 { 88.0 } else { 72.0 }
+    if i == 0u64 { 100.0 } else if i == 1u64 { 84.0 } else if i == 2u64 { 88.0 } else { 118.0 }
 }
 
 fn settings_toggle_visual<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, accent: ui.Color) {
@@ -1878,7 +1808,7 @@ fn draw_settings_tab(mut v: ui.View<Msg>, s: AppState, card: ui.StyleId, title: 
                             v.spacer("sm-storage-sp", .Hug, .Fixed { pt: 24.0 })
                             v.text_box("sm-storage-label", "Storage", .Fill, .Hug, section_label)
                             v.spacer("sm-storage-sp2", .Hug, .Fixed { pt: 6.0 })
-                            settings_toggle_row(mut v, "auto-cleanup", "Automatic cleanup", "Clean safe items every week while licensed. Off by default.", s.settings.automatic_cleanup, accent, move Msg.ToggleAutoCleanup, label_st, note_st, hr)
+                            settings_toggle_row(mut v, "auto-cleanup", "Automatic cleanup", "Clean safe items every week. Off by default.", s.settings.automatic_cleanup, accent, move Msg.ToggleAutoCleanup, label_st, note_st, hr)
                             settings_toggle_row(mut v, "ai-explanations", "Explain storage items with local AI", "Use the on-device model to describe what selected items are before you remove them.", s.settings.ai_explanations, accent, move Msg.ToggleAIExplanations, label_st, note_st, hr)
                             let last_txt = match s.settings.last_automatic_run {
                                 .Some(at) => "Last automatic run ${fmt_age_secs(s.now_secs, at)}.".clone()
@@ -1888,171 +1818,54 @@ fn draw_settings_tab(mut v: ui.View<Msg>, s: AppState, card: ui.StyleId, title: 
                             settings_paragraph(mut v, "sc-last", "${last_txt} Only caches, logs, temporary files and build folders are cleaned automatically; review items are never removed.", 600.0, 105u64, note_st)
                         }
                     }
-                    .License => {
-                        let status = s.license.clone()
-                        let is_k2 = status.source is .Some(.Kitsara2)
-                        let state_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(license_state_color(status.state)) })
+                    .Support => {
                         let panel_title = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
-                        let panel_sub = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(ink_color()) })
                         let panel_copy = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
                         let badge_st = v.style(ui.Style {
                             font: ui.Font.sized(9.5, ui.FACE_MONO), color: .Some(accent),
                             border: .Some(ui.Color.with_alpha(accent, 0.45)), border_w: 1.0, radius: 0.0,
                             pad: ui.Insets.xy(6.0, 2.0),
                         })
-                        v.col("settings-license", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
-                            v.text_box("sl-page-title", "License", .Fill, .Hug, page_title)
-                            v.text_box("sl-page-sub", "Activate Kitsara Pro, manage machines and use an older key.", .Fixed { pt: 540.0 }, .Hug, page_sub)
-                            v.spacer("sl-page-sp", .Hug, .Fixed { pt: 10.0 })
-                            v.col("sl-status-card", ui.Box { style: panel, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                                v.text_box("sl-kicker", "Activation", .Fill, .Hug, section_label)
-                                v.text_box("sl-title", "Kitsara license", .Fill, .Hug, panel_title)
-                                settings_paragraph(mut v, "sl-intro", "A license unlocks cores, processes, sensors and power. Without one, Kitsara shows the overall temperature only. Pro: $10 monthly, $60 annually or $350 for lifetime access.", 640.0, 112u64, panel_copy)
-                                let lifetime_plan = match status.plan.clone() {
-                                    .Some(p) => p == "lifetime"
-                                    .None => false
-                                }
-                                v.row("sl-status-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
-                                    v.text_box("sl-state", license_label(status.clone()), .Hug, .Hug, state_st)
-                                    if status.state is .Active && lifetime_plan {
-                                        v.text_box("sl-badge", "Lifetime", .Hug, .Hug, badge_st)
+                        v.col("settings-support", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                            v.text_box("ss-page-title", "Support Kitsara", .Fill, .Hug, page_title)
+                            v.text_box("ss-page-sub", "Kitsara is free and open source. Contributions keep development going.", .Fixed { pt: 540.0 }, .Hug, page_sub)
+                            v.spacer("ss-page-sp", .Hug, .Fixed { pt: 10.0 })
+                            if s.settings.contributor {
+                                v.col("ss-thanks-card", ui.Box { style: panel, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                                    v.row("ss-thanks-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                                        v.text_box("ss-thanks-title", "Thank you for supporting Kitsara", .Fill, .Hug, panel_title)
+                                        v.text_box("ss-badge", "Contributor", .Hug, .Hug, badge_st)
                                     }
-                                    if status.state is .Active && is_k2 && !lifetime_plan {
-                                        v.text_box("sl-auto-badge", "Auto-renews", .Hug, .Hug, badge_st)
+                                    settings_paragraph(mut v, "ss-thanks-copy", "This machine carries the contributor badge. One-time and monthly donations fund development, fixes and releases.", 640.0, 108u64, panel_copy)
+                                }
+                            } else {
+                                v.col("ss-support-card", ui.Box { style: panel, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                                    v.text_box("ss-kicker", "Support", .Fill, .Hug, section_label)
+                                    v.text_box("ss-title", "Support Kitsara", .Fill, .Hug, panel_title)
+                                    settings_paragraph(mut v, "ss-invite", "Kitsara is free and open source, with no license or locked features. If it helps you, consider a one-time or monthly donation to support development.", 640.0, 112u64, panel_copy)
+                                    v.text_box("ss-email-label", "Email used for your donation", .Fill, .Hug, section_label)
+                                    v.row("ss-email-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                                        v.field("contributor-email", "you@example.com", s.contributor_email.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: field_style }, |move val: str| -> Msg { .ContributorEmailChanged { value: move val } })
+                                        let send_label = if s.contributor_code_sent { "Send new code" } else { "Send code" }
+                                        v.button_box("contributor-send", send_label, .Fixed { pt: 118.0 }, .Fixed { pt: 30.0 }, tab_active, Msg.RequestContributorCode)
                                     }
-                                }
-                                if status.state is .Active {
-                                    v.col("sl-active", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
-                                        match status.email.clone() { .Some(e) => v.text_box("sl-email", e, .Fill, .Hug, panel_sub), .None => {} }
-                                        let expiry_txt = match status.expires_at {
-                                            .Some(t) => if is_k2 { "Offline lease until ${fmt_date_utc(t)}" } else { "Expires on ${fmt_date_utc(t)}" }
-                                            .None => "".clone()
-                                        }
-                                        let days_txt = match status.days_left { .Some(d) => " (${d} days left)", .None => "".clone() }
-                                        let paid_txt = match status.paid_through { .Some(t) => " · Paid through ${fmt_date_utc(t)}", .None => "".clone() }
-                                        v.text_box("sl-plan", "${plan_label(status.plan.clone())} plan · ${expiry_txt}${days_txt}${paid_txt}", .Fill, .Hug, panel_copy)
-                                        if is_k2 {
-                                            settings_paragraph(mut v, "sl-renew-note", "This machine renews the lease silently in the background. The 7-day lease is an offline limit, not a new login.", 620.0, 94u64, panel_copy)
-                                        }
-                                    }
-                                }
-                                if status.state is .Expired {
-                                    let ended = match status.expires_at { .Some(t) => "Offline lease ended on ${fmt_date_utc(t)}.".clone(), .None => "Expired.".clone() }
-                                    let extra = if is_k2 {
-                                        if status.needs_reauth { " Free mode is active. Sign in again with a new email code to renew this machine." } else { " Free mode is active while offline. Keep this machine signed in: when Kitsara can reach the license server it renews automatically, with no new code." }
-                                    } else {
-                                        " This version keeps working. Renew to get new updates and support."
-                                    }
-                                    settings_paragraph(mut v, "sl-expired", "${ended}${extra}", 620.0, 110u64, panel_copy)
-                                }
-                                if status.state is .Invalid {
-                                    let msg = if is_k2 { "The saved account license couldn't be verified on this machine. Sign in again or refresh to recover." } else { "The saved key doesn't match. Paste the full key and try again." }
-                                    settings_paragraph(mut v, "sl-invalid", msg, 620.0, 110u64, panel_copy)
-                                }
-                                if status.state is .None {
-                                    settings_paragraph(mut v, "sl-none", "No license on this machine yet. Sign in with the email used at checkout, or use an older KITSARA1 key.", 620.0, 110u64, panel_copy)
-                                }
-                            }
-                            if status.needs_reauth && !(status.state is .Active) {
-                                v.col("sl-reauth", ui.Box { style: panel, gap: 4.0 }) { mut v =>
-                                    settings_paragraph(mut v, "sl-reauth-text", "This machine's session was revoked or signed out. A new email code is needed only to sign in again; your license and payment state stay on the server.", 640.0, 99u64, panel_copy)
-                                }
-                            }
-                            if !status.signed_in {
-                                v.col("settings-signin", ui.Box { style: panel, gap: 8.0 }) { mut v =>
-                                    v.text_box("si-title", "Sign in with your purchase email", .Fill, .Hug, panel_title)
-                                    settings_paragraph(mut v, "si-copy", "We send a one-time code to the email used at checkout. After this machine signs in, it renews its license automatically; the code is not requested periodically. Local sandbox: the code appears only in the simulated mailbox file, never in this screen or API response.", 640.0, 112u64, panel_copy)
-                                    v.text_box("si-email-label", "Purchase email", .Fill, .Hug, section_label)
-                                    v.row("si-email-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
-                                        v.field("license-email", "you@example.com", s.license_email.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: field_style }, |move val: str| -> Msg { .LicenseEmailChanged { value: move val } })
-                                        let send_label = if s.license_code_sent { "Send new code" } else { "Send code" }
-                                        v.button_box("license-send", send_label, .Fixed { pt: 118.0 }, .Fixed { pt: 30.0 }, tab_active, Msg.RequestLicenseCode)
-                                    }
-                                    if s.license_code_sent {
-                                        v.text_box("si-code-label", "6-digit code", .Fill, .Hug, section_label)
-                                        v.row("si-code-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
-                                            v.field("license-code", "000000", s.license_code.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: field_style }, |move val: str| -> Msg { .LicenseCodeChanged { value: move val } })
-                                            let verify_st = if s.license_verify_pending || s.license_code.len != 6u64 { vis_btn } else { tab_active }
-                                            let verify_label = if s.license_verify_pending { "Signing in…" } else { "Verify & sign in" }
-                                            v.button_box("license-verify", verify_label, .Fixed { pt: 138.0 }, .Fixed { pt: 30.0 }, verify_st, Msg.VerifyLicenseCode)
+                                    if s.contributor_code_sent {
+                                        v.text_box("ss-code-label", "6-digit code", .Fill, .Hug, section_label)
+                                        v.row("ss-code-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                                            v.field("contributor-code", "000000", s.contributor_code.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: field_style }, |move val: str| -> Msg { .ContributorCodeChanged { value: move val } })
+                                            let verify_st = if s.contributor_verify_pending || s.contributor_code.len != 6u64 { vis_btn } else { tab_active }
+                                            let verify_label = if s.contributor_verify_pending { "Checking…" } else { "Verify" }
+                                            v.button_box("contributor-verify", verify_label, .Fixed { pt: 138.0 }, .Fixed { pt: 30.0 }, verify_st, Msg.VerifyContributorCode)
                                         }
                                     }
                                 }
                             }
-                            if status.signed_in {
-                                v.col("settings-account", ui.Box { style: panel, gap: 8.0 }) { mut v =>
-                                    v.row("acct-head", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
-                                        v.col("acct-head-copy", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
-                                            v.text_box("acct-title", "Machines on this account", .Fill, .Hug, panel_title)
-                                            settings_paragraph(mut v, "acct-copy", "Up to 2 machines per license. Removing a machine revokes its session; this machine would need a new email code to sign in again.", 600.0, 93u64, panel_copy)
-                                        }
-                                        v.button_box("license-refresh", "Refresh", .Fixed { pt: 76.0 }, .Fixed { pt: 28.0 }, small_btn, Msg.RefreshLicense)
-                                    }
-                                    if s.license_account_status == 3u8 {
-                                        v.text_box("acct-error", "Couldn't load the machine list. Try Refresh. If the session was revoked, sign in again with a new code.", .Fixed { pt: 620.0 }, .Hug, panel_copy)
-                                    } else if s.license_account_status == 0u8 || s.license_account_status == 1u8 {
-                                        v.text_box("acct-loading", "Loading machines…", .Fill, .Hug, panel_copy)
-                                    } else if s.license_account.licenses.is_empty() {
-                                        v.text_box("acct-empty", "No licenses found for this email.", .Fill, .Hug, panel_copy)
-                                    } else {
-                                        let li: u64 = 0u64
-                                        while li < s.license_account.licenses.len() {
-                                            let lic = s.license_account.licenses[li].clone()
-                                            let lid = lic.id.clone()
-                                            let plan = lic.plan.clone()
-                                            let state_word = if lic.active { "Active".clone() } else { lic.status.clone() }
-                                            let paid_part = match lic.access_until {
-                                                .Some(t) => if lic.active { " · paid through ${fmt_date_utc(t)}".clone() } else { "".clone() }
-                                                .None => "".clone()
-                                            }
-                                            let meta = "${lic.id} · ${lic.active_device_count}/${lic.device_limit} machines${paid_part}"
-                                            let lic_title = "${plan_label(Option<str>.Some(plan))} · ${state_word}"
-                                            v.text_box("acct-lic-title-${lid}", lic_title, .Fill, .Hug, panel_sub)
-                                            v.text_box("acct-lic-meta-${lid}", meta, .Fill, .Hug, panel_copy)
-                                            if lic.devices.is_empty() {
-                                                v.text_box("acct-no-devices-${lid}", "No machines registered on this license yet.", .Fill, .Hug, panel_copy)
-                                            }
-                                            let di: u64 = 0u64
-                                            while di < lic.devices.len() {
-                                                let dev = lic.devices[di].clone()
-                                                let did = dev.device_id.clone()
-                                                let dev_name = dev.name.clone()
-                                                let tag = if dev.is_current { " · This machine" } else { "" }
-                                                let name_line = "${dev_name}${tag}"
-                                                let meta_line = "${short_id(did.clone())}… · last seen ${fmt_date_utc(dev.last_seen_at)}"
-                                                v.row("acct-dev-${did}", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
-                                                    v.text_box("acct-dev-name-${did}", name_line, .Fixed { pt: 150.0 }, .Hug, panel_sub)
-                                                    v.text_box("acct-dev-meta-${did}", meta_line, .Fill, .Hug, panel_copy)
-                                                    v.button_box("acct-dev-remove-${did}", "Remove machine", .Fixed { pt: 122.0 }, .Fixed { pt: 28.0 }, vis_btn, Msg.RemoveDevice { license_id: lid.clone(), device_id: did.clone() })
-                                                }
-                                                di += 1u64
-                                            }
-                                            li += 1u64
-                                        }
-                                    }
-                                    v.row("acct-signout-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
-                                        v.button_box("license-signout", "Sign out this machine", .Fixed { pt: 156.0 }, .Fixed { pt: 28.0 }, small_btn, Msg.SignOutLicense { all: false })
-                                        v.button_box("license-signout-all", "Sign out everywhere", .Fixed { pt: 144.0 }, .Fixed { pt: 28.0 }, vis_btn, Msg.SignOutLicense { all: true })
-                                    }
-                                }
-                            }
-                            if s.license_message != "" {
-                                settings_paragraph(mut v, "license-message", s.license_message.clone(), 660.0, 118u64, note_st)
-                            }
-                            v.col("settings-legacy", ui.Box { style: panel, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                                v.text_box("sl-legacy-title", "Use an older license key (KITSARA1)", .Fill, .Hug, panel_title)
-                                settings_paragraph(mut v, "sl-legacy-copy", "KITSARA1 keys keep the original behavior: an expired license still keeps the installed version working.", 640.0, 112u64, panel_copy)
-                                v.row("sl-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
-                                    v.field("license-input", "KITSARA1.…", s.license_input.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: field_style }, |move val: str| -> Msg { .LicenseChanged { value: move val } })
-                                    v.button_box("license-activate", "Activate legacy key", .Fixed { pt: 142.0 }, .Fixed { pt: 30.0 }, small_btn, Msg.ActivateLicense)
-                                    if !(status.state is .None) {
-                                        v.button_box("license-clear", "Remove license", .Fixed { pt: 112.0 }, .Fixed { pt: 30.0 }, vis_btn, Msg.ClearLicense)
-                                    }
-                                }
+                            if s.contributor_message != "" {
+                                settings_paragraph(mut v, "contributor-message", s.contributor_message.clone(), 660.0, 118u64, note_st)
                             }
                             v.col("settings-about", ui.Box { style: panel, w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
                                 v.text_box("sa-about-title", "About", .Fill, .Hug, panel_title)
-                                settings_paragraph(mut v, "sa-about-copy", "Kitsara 2.0. Temperature monitoring, per-core readings, processes, sensors, power, storage cleanup and licensing in one native app.", 640.0, 100u64, panel_copy)
+                                settings_paragraph(mut v, "sa-about-copy", "Kitsara 0.1.0. Temperature monitoring, per-core readings, processes, sensors, power and storage cleanup in one native app.", 640.0, 100u64, panel_copy)
                             }
                         }
                     }
@@ -2065,109 +1878,45 @@ fn draw_settings_tab(mut v: ui.View<Msg>, s: AppState, card: ui.StyleId, title: 
 pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Platform } {
     let now = now_seconds()
     s.now_secs = now
-    s.license = runtime_status(s.license_runtime.clone(), settings_license_key(s.settings), now)
     match msg {
         .Quit => { cmds.quit() }
-        .Tab { tab } => {
-            if !lite_mode(s.license.clone()) || tab_available_lite(tab) {
-                s.tab = tab
-            }
-        }
+        .Tab { tab } => { s.tab = tab }
         .ToggleSidebar => { s.sidebar_collapsed = !s.sidebar_collapsed }
         .OpenSettings { section } => {
             s.tab = .Settings
             s.settings_section = section
-            if section is .License && s.license_email == "" {
-                match s.license.email.clone() {
-                    .Some(e) => { s.license_email = e }
-                    .None => {}
-                }
-            }
-            if section is .License && s.license_runtime.loaded && s.license_runtime.session_token.is_some() {
-                s.license_account_status = 1u8
-                s.license_pending.push(LicenseCmd.LoadAccount { at: now })
-            }
         }
         .SortProcesses { sort } => { s.process_sort = sort }
         .ProcessQuery { value } => { s.process_query = value }
         .FilterSensors { filter } => { s.sensor_filter = filter }
         .SensorQuery { value } => { s.sensor_query = value }
-        .LicenseChanged { value } => {
-            s.license_input = value
-            s.license_message = ""
+        .ContributorEmailChanged { value } => {
+            s.contributor_email = value
+            s.contributor_message = ""
         }
-        .ActivateLicense => {
-            let raw = s.license_input.clone()
-            let at = now_seconds()
-            match verify_license(raw, at) {
-                .Valid { payload } => {
-                    let _ = payload
-                    s.settings.license_key = s.license_input.clone()
-                    let saved = settings_save(s.settings.clone())
-                    s.license = runtime_status(s.license_runtime.clone(), settings_license_key(s.settings.clone()), at)
-                    s.license_message = if saved { "License activated.".clone() } else { "Couldn't save the license on this machine.".clone() }
-                }
-                .Expired { payload } => {
-                    s.license = status_for(move payload, at)
-                    s.license_message = "This license has expired. Renew it and try again.".clone()
-                }
-                .BadSignature => {
-                    s.license = license_status_empty(.Invalid)
-                    s.license_message = "Invalid license signature.".clone()
-                }
-                .Malformed => {
-                    s.license = license_status_empty(.Invalid)
-                    s.license_message = "Malformed KITSARA1 key.".clone()
-                }
-            }
+        .ContributorCodeChanged { value } => {
+            s.contributor_code = sanitize_contributor_code(value)
         }
-        .ClearLicense => {
-            s.license_input = ""
-            s.settings.license_key = ""
-            let saved = settings_save(s.settings.clone())
-            let legacy_removed = settings_remove_legacy_license()
-            let local_ok = saved && legacy_removed
-            s.license_pending.push(LicenseCmd.SignOut { all: false, at: now, clear_license: true, local_ok })
-            s.license = runtime_status(s.license_runtime.clone(), Option<str>.None, now)
-            s.license_message = "Removing license data...".clone()
-        }
-        .LicenseEmailChanged { value } => { s.license_email = value }
-        .LicenseCodeChanged { value } => {
-            s.license_code = sanitize_code(value)
-        }
-        .RequestLicenseCode => {
-            let email = s.license_email.trim().clone()
+        .RequestContributorCode => {
+            let email = normalize_email(s.contributor_email.clone())
             if email == "" {
-                s.license_message = "Enter the email used at checkout.".clone()
+                s.contributor_message = "Enter the email used for your donation.".clone()
             } else {
-                s.license_message = "Sending sign-in code...".clone()
-                s.license_pending.push(LicenseCmd.RequestCode { email: email.clone(), at: now })
+                s.contributor_message = "Sending code...".clone()
+                s.contributor_pending.push(ContributorCmd.RequestCode { email })
             }
         }
-        .VerifyLicenseCode => {
-            if !s.license_verify_pending {
-                let code = s.license_code.trim().clone()
+        .VerifyContributorCode => {
+            if !s.contributor_verify_pending {
+                let code = s.contributor_code.trim().clone()
                 if code.len != 6u64 {
-                    s.license_message = "Enter the 6-digit code from the email.".clone()
+                    s.contributor_message = "Enter the 6-digit code from the email.".clone()
                 } else {
-                    s.license_verify_pending = true
-                    s.license_message = "Signing in...".clone()
-                    s.license_pending.push(LicenseCmd.VerifyCode { email: s.license_email.trim().clone(), code, at: now })
+                    s.contributor_verify_pending = true
+                    s.contributor_message = "Checking code...".clone()
+                    s.contributor_pending.push(ContributorCmd.VerifyCode { email: normalize_email(s.contributor_email.clone()), code })
                 }
             }
-        }
-        .RefreshLicense => {
-            s.license_message = "Checking license...".clone()
-            s.license_account_status = 1u8
-            s.license_pending.push(LicenseCmd.RefreshNow { at: now })
-        }
-        .RemoveDevice { license_id, device_id } => {
-            s.license_message = "Removing machine...".clone()
-            s.license_pending.push(LicenseCmd.RemoveDevice { license_id: license_id.clone(), device_id: device_id.clone(), at: now })
-        }
-        .SignOutLicense { all } => {
-            s.license_message = "Signing out...".clone()
-            s.license_pending.push(LicenseCmd.SignOut { all: all, at: now, clear_license: false, local_ok: true })
         }
         .ToggleAlerts => {
             s.alerts_enabled = Platform.ks_menubar_toggle_alerts() != 0i32
@@ -2348,7 +2097,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             let _ = settings_save(s.settings)
         }
         .ScanStorage => {
-            if (s.license.state is .Active) && !s.storage_scanning && !s.storage_busy {
+            if !s.storage_scanning && !s.storage_busy {
                 s.storage_error = ""
                 s.storage_result = Option<CleanupOutcome>.None
                 s.storage_confirming = false
@@ -2401,7 +2150,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .StorageCleanSafe => {
             match s.storage_scan.clone() {
                 .Some(scan) => {
-                    if (s.license.state is .Active) && !s.storage_busy && !s.storage_scanning && !scan.safe_items.is_empty() {
+                    if !s.storage_busy && !s.storage_scanning && !scan.safe_items.is_empty() {
                         s.storage_confirming = false
                         s.storage_busy = true
                         s.storage_error = ""
@@ -2426,7 +2175,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             match s.storage_scan.clone() {
                 .Some(scan) => {
                     let selection = prune_selection(scan.review_items.clone(), s.storage_selected.clone())
-                    if (s.license.state is .Active) && !s.storage_busy && !s.storage_scanning && !selection.is_empty() {
+                    if !s.storage_busy && !s.storage_scanning && !selection.is_empty() {
                         s.storage_confirming = false
                         s.storage_busy = true
                         s.storage_error = ""
@@ -2458,7 +2207,7 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             }
         }
         .StorageRecheck => {
-            if (s.license.state is .Active) && !s.storage_scanning && !s.storage_busy {
+            if !s.storage_scanning && !s.storage_busy {
                 let _ = access_reset_save(now)
                 s.storage_error = ""
                 s.storage_result = Option<CleanupOutcome>.None
@@ -2475,9 +2224,6 @@ pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 s.storage_error = "Could not reveal this item.".clone()
             }
         }
-    }
-    if lite_mode(s.license.clone()) && !tab_available_lite(s.tab) {
-        s.tab = .Overview
     }
     cmds
 }
@@ -2557,46 +2303,3 @@ fn block_set_size(blocks: Vec<BlockLayout>, id: str, size: str) -> Vec<BlockLayo
     out
 }
 
-fn sanitize_code(value: str) -> str {
-    let out = ""
-    for ch in value.chars() {
-        if ch >= 48u32 && ch <= 57u32 && out.len < 6u64 {
-            std.text.push_u64(mut out, (ch - 48u32).to_u64())
-        }
-    }
-    out
-}
-
-fn plan_label(plan: Option<str>) -> str {
-    match plan {
-        .Some(p) => if p == "lifetime" { "Lifetime".clone() } else if p == "annual" { "Annual".clone() } else if p == "monthly" { "Monthly".clone() } else { p.clone() },
-        .None => "Pro".clone()
-    }
-}
-
-fn friendly_license_error(code: str) -> str {
-    match code {
-        "invalid_code" => "That code is wrong, expired, or was already used. Request a new code."
-        "rate_limited" => "Too many attempts. Wait a few minutes and try again."
-        "delivery_unavailable" => "Email delivery is unavailable. Check that the local license server is running."
-        "network_error" => "Couldn't reach the license server. Start the local sandbox server and try again."
-        "server_error" => "The license server couldn't answer right now. Try again shortly."
-        "license_server_misconfigured" => "The license server address is invalid. Use a local http://localhost or http://127.0.0.1 URL."
-        "device_limit_reached" => "This license already has 2 machines. Remove one below, then refresh."
-        "device_not_registered" => "This machine isn't registered on that license yet. Refresh to register it."
-        "entitlement_inactive" => "This license isn't active (expired, canceled, or refunded)."
-        "unauthorized" => "Your session was revoked. Sign in again with a new email code to renew this machine."
-        "not_signed_in" => "Sign in with your purchase email to manage this machine."
-        "invalid_proof" => "Couldn't prove this machine's identity. Try Refresh."
-        "challenge_invalid" => "The proof challenge expired. Try Refresh."
-        "invalid_public_key" => "This machine's key is invalid. Restart Kitsara and try again."
-        "keychain_unavailable" => "The system keychain refused access to the license data. Unlock the keychain and sign in again. KITSARA1 keys in a file keep working."
-        "keychain_error" => "The system keychain refused access to the license data. KITSARA1 keys in a file keep working."
-        _ => code.clone()
-    }
-}
-
-fn short_id(id: str) -> str {
-    if id.len <= 12u64 { return id.clone() }
-    id[0u64..12u64].clone()
-}

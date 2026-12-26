@@ -63,154 +63,49 @@ fn sync_tray_icon(tray: TraySettings, status: ThermalStatus, elapsed_ms: u64, la
     key
 }
 
-fn apply_account_result(mut app: AppState, account: Option<LicResult<AccountView>>) {
-    match account {
-        .Some(result) => {
-            match result {
-                .Ok { value } => {
-                    app.license_account = value.clone()
-                    app.license_account_status = 2u8
-                }
-                .Err { error } => {
-                    let _ = error
-                    app.license_account_status = 3u8
-                }
-            }
-        }
-        .None => {
-            app.license_account = account_view_empty()
-            app.license_account_status = 0u8
-        }
-    }
-}
-
-fn update_license_status(mut app: AppState, at: u64, legacy: Option<str>) {
-    app.license = runtime_status(app.license_runtime.clone(), legacy, at)
-    if lite_mode(app.license.clone()) && !tab_available_lite(app.tab) { app.tab = .Overview }
-}
-
-fn apply_license_event(mut app: AppState, move ev: LicenseEvent) -> bool {
+fn apply_contributor_event(mut app: AppState, move ev: ContributorEvent) -> bool needs { std.sys.Fs, std.sys.Env } {
     match ev {
-        .Refreshed { runtime, outcome, at } => {
-            app.license_runtime = runtime
-            let prev_state = app.license.state
-            let prev_days = app.license.days_left
-            let prev_signed = app.license.signed_in
-            let prev_reauth = app.license.needs_reauth
-            update_license_status(mut app, at, settings_license_key(app.settings.clone()))
-            !(outcome is .Skipped) || prev_state != app.license.state || prev_days != app.license.days_left || prev_signed != app.license.signed_in || prev_reauth != app.license.needs_reauth
-        }
-        .RefreshDone { runtime, result, account, at } => {
-            app.license_runtime = runtime
+        .CodeRequested { result } => {
             match result {
-                .Ok { value } => {
-                    let _ = value
-                    app.license_message = "License checked with the server.".clone()
+                .Sent => {
+                    app.contributor_code_sent = true
+                    app.contributor_message = "If this email is a contributor, a 6-digit code is on its way. Enter it below.".clone()
                 }
                 .Err { error } => {
-                    app.license_message = friendly_license_error(lic_err_code(error))
+                    app.contributor_message = friendly_contributor_error(error)
                 }
             }
-            apply_account_result(mut app, account)
-            update_license_status(mut app, at, settings_license_key(app.settings.clone()))
             true
         }
-        .AccountLoaded { runtime, result, at } => {
-            let has_session = runtime.loaded && runtime.session_token.is_some()
-            app.license_runtime = runtime
-            if has_session {
-                apply_account_result(mut app, Option<LicResult<AccountView>>.Some(result))
-            } else {
-                apply_account_result(mut app, Option<LicResult<AccountView>>.None)
-            }
-            update_license_status(mut app, at, settings_license_key(app.settings.clone()))
-            true
-        }
-        .CodeRequested { runtime, result, at } => {
-            app.license_runtime = runtime
+        .CodeVerified { result } => {
+            app.contributor_verify_pending = false
             match result {
-                .None => {
-                    app.license_code_sent = true
-                    app.license_message = "If this email has a purchase, a one-time code was sent. In the local sandbox it appears only in the simulated mailbox file, never in the app or API response.".clone()
+                .Contributor => {
+                    app.settings.contributor = true
+                    app.contributor_code = ""
+                    app.contributor_code_sent = false
+                    let saved = settings_save(app.settings.clone())
+                    app.contributor_message = if saved { "Thank you for supporting Kitsara.".clone() } else { "Thank you for supporting Kitsara. Couldn't save the contributor badge on this machine.".clone() }
                 }
-                .Some(err) => {
-                    app.license_message = friendly_license_error(lic_err_code(err))
-                }
-            }
-            update_license_status(mut app, at, settings_license_key(app.settings.clone()))
-            true
-        }
-        .CodeVerified { runtime, result, account, at } => {
-            app.license_runtime = runtime
-            app.license_verify_pending = false
-            match result {
-                .Ok { value } => {
-                    let _ = value
-                    app.license_code = ""
-                    app.license_code_sent = false
-                    app.license_message = "Signed in. This machine will now register or renew its license automatically.".clone()
-                    apply_account_result(mut app, account)
+                .InvalidCode => {
+                    app.contributor_message = "That code is wrong or has expired. Request a new code and try again.".clone()
                 }
                 .Err { error } => {
-                    app.license_message = friendly_license_error(lic_err_code(error))
+                    app.contributor_message = friendly_contributor_error(error)
                 }
-            }
-            update_license_status(mut app, at, settings_license_key(app.settings.clone()))
-            true
-        }
-        .DeviceRemoved { runtime, result, account, at } => {
-            app.license_runtime = runtime
-            match result {
-                .Ok { value } => {
-                    app.license_account = value
-                    app.license_account_status = 2u8
-                    app.license_message = "Machine removed. If this was another machine, its session is now revoked; this machine can register if a slot opened.".clone()
-                }
-                .Err { error } => {
-                    app.license_message = friendly_license_error(lic_err_code(error))
-                    apply_account_result(mut app, account)
-                }
-            }
-            update_license_status(mut app, at, settings_license_key(app.settings.clone()))
-            true
-        }
-        .SignedOut { runtime, err, at, all, clear_license, local_ok } => {
-            app.license_runtime = runtime
-            app.license_account = account_view_empty()
-            app.license_account_status = 0u8
-            match err {
-                .Some(error) => {
-                    if clear_license {
-                        app.license_message = "Couldn't remove every saved license credential. Check disk and keychain access and try again.".clone()
-                    } else {
-                        app.license_message = friendly_license_error(lic_err_code(error))
-                    }
-                }
-                .None => {
-                    if clear_license {
-                        app.license_message = if local_ok { "License data removed from this machine.".clone() } else { "Couldn't remove every saved license credential. Check disk and keychain access and try again.".clone() }
-                    } else {
-                        app.license_message = if all { "Signed out on every machine. This machine's offline lease was removed.".clone() } else { "Signed out on this machine. The other machines keep their sessions.".clone() }
-                    }
-                }
-            }
-            if clear_license {
-                update_license_status(mut app, at, Option<str>.None)
-            } else {
-                update_license_status(mut app, at, settings_license_key(app.settings.clone()))
             }
             true
         }
     }
 }
 
-fn drain_license_events(mut app: AppState, ev_ch: std.sync.Channel<LicenseEvent>) -> bool {
+fn drain_contributor_events(mut app: AppState, ev_ch: std.sync.Channel<ContributorEvent>) -> bool needs { std.sys.Fs, std.sys.Env } {
     let changed = false
     let running = true
     while running {
         match ev_ch.try_recv() {
             .Ok { value } => {
-                let _ = apply_license_event(mut app, move value)
+                let _ = apply_contributor_event(mut app, move value)
                 changed = true
             }
             .Err { error } => { running = false }
@@ -219,9 +114,9 @@ fn drain_license_events(mut app: AppState, ev_ch: std.sync.Channel<LicenseEvent>
     changed
 }
 
-fn flush_license_commands(mut app: AppState, cmd_ch: std.sync.Channel<LicenseCmd>) {
-    while app.license_pending.len() > 0u64 {
-        match app.license_pending.try_pop() {
+fn flush_contributor_commands(mut app: AppState, cmd_ch: std.sync.Channel<ContributorCmd>) {
+    while app.contributor_pending.len() > 0u64 {
+        match app.contributor_pending.try_pop() {
             .Some(cmd) => { let _ = cmd_ch.try_send(move cmd) }
             .None => {}
         }
@@ -372,15 +267,6 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
     let snap = first_snap
     let boot_now = now_seconds()
     let settings = settings_load()
-    let license_input = settings.license_key.clone()
-    let license_runtime = license_runtime_new()
-    let reload_err = runtime_reload(mut license_runtime)
-    let license = runtime_status(license_runtime.clone(), settings_license_key(settings.clone()), boot_now)
-    let license_message = match reload_err {
-        .Some(err) => friendly_license_error(lic_err_code(err))
-        .None => "".clone()
-    }
-    let license_email = match license.email.clone() { .Some(e) => e, .None => "".clone() }
     let history: Vec<HistorySample> = []
     match snap.general_c {
         .Some(v) => { history.push(HistorySample { temp_c: v, at: boot_now }) }
@@ -407,17 +293,12 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
         sensor_filter: SensorFilter.All,
         sensor_query: "",
         settings,
-        license,
-        license_runtime,
-        license_pending: [],
-        license_email,
-        license_code: "",
-        license_code_sent: false,
-        license_verify_pending: false,
-        license_account: account_view_empty(),
-        license_account_status: 0u8,
-        license_input,
-        license_message,
+        contributor_pending: [],
+        contributor_email: "",
+        contributor_code: "",
+        contributor_code_sent: false,
+        contributor_verify_pending: false,
+        contributor_message: "",
         storage_scan: Option<StorageScan>.None,
         storage_selected: [],
         storage_message: "",
@@ -477,16 +358,14 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
                 storage_worker_loop(cmd_ch, ev_ch, prog, cancel)
             }
         }
-        let lic_cmd_ch: std.sync.Channel<LicenseCmd> = std.sync.Channel.new<LicenseCmd>(64u64)
-        let lic_ev_ch: std.sync.Channel<LicenseEvent> = std.sync.Channel.new<LicenseEvent>(64u64)
-        let lic_init = app.license_runtime.clone()
-        let lic_worker = fork {
+        let contrib_cmd_ch: std.sync.Channel<ContributorCmd> = std.sync.Channel.new<ContributorCmd>(64u64)
+        let contrib_ev_ch: std.sync.Channel<ContributorEvent> = std.sync.Channel.new<ContributorEvent>(64u64)
+        let contrib_worker = fork {
             provide { std.sys.Env.Snapshot } {
-                license_worker_loop(lic_init, lic_cmd_ch, lic_ev_ch)
+                contributor_worker_loop(contrib_cmd_ch, contrib_ev_ch)
             }
         }
         let _ = cmd_ch.try_send(move StorageCmd.RefreshTrash)
-        let _ = lic_cmd_ch.try_send(move LicenseCmd.MaybeRefresh { trigger: RefreshTrigger.Startup, at: boot_now })
         let timer = std.time.Timer.start()
         let tray_timer = std.time.Timer.start()
         let tray_key = sync_tray_icon(app.settings.tray, app.snap.status, 0u64, -999999i32)
@@ -494,7 +373,6 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
         let next_sample_ms: u64 = 1000u64
         let auto_timer = std.time.Timer.start()
         let auto_first = true
-        let license_timer = std.time.Timer.start()
         let visible = start_visible
         let open = true
         while open {
@@ -545,9 +423,6 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
                     visible = true
                     sh.set_visible(true)
                     Platform.ks_app_activate()
-                    let at = now_seconds()
-                    app.license_pending.push(LicenseCmd.MaybeRefresh { trigger: RefreshTrigger.Open, at })
-                    update_license_status(mut app, at, settings_license_key(app.settings.clone()))
                     w.invalidate()
                 }
                 if action == 4i32 {
@@ -555,9 +430,6 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
                     sh.set_visible(true)
                     Platform.ks_app_activate()
                     app.tab = Tab.Storage
-                    let at = now_seconds()
-                    app.license_pending.push(LicenseCmd.MaybeRefresh { trigger: RefreshTrigger.Open, at })
-                    update_license_status(mut app, at, settings_license_key(app.settings.clone()))
                     w.invalidate()
                 }
                 if action == 5i32 {
@@ -585,8 +457,6 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
                         }
                     }
                     app.snap = next_snap
-                    app.license = runtime_status(app.license_runtime.clone(), settings_license_key(app.settings.clone()), app.now_secs)
-                    if lite_mode(app.license.clone()) && !tab_available_lite(app.tab) { app.tab = .Overview }
                     set_menubar_title(app.snap.status, app.snap.general_c, app.settings.tray.show_temperature, app.settings.tray.reactive_temperature)
                     timer = std.time.Timer.start()
                     w.invalidate()
@@ -595,18 +465,14 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
                     auto_first = false
                     auto_timer = std.time.Timer.start()
                     let now = now_seconds()
-                    if license_active_now(app.license.clone(), now) && auto_cleanup_due(app.settings.clone(), now) {
+                    if auto_cleanup_due(app.settings.clone(), now) {
                         app.storage_pending.push(StorageCmd.AutoCleanup { now })
                     }
                 }
-                if license_timer.elapsed_ms() >= 15000u64 {
-                    license_timer = std.time.Timer.start()
-                    app.license_pending.push(LicenseCmd.MaybeRefresh { trigger: RefreshTrigger.Timer, at: now_seconds() })
-                }
                 let storage_changed = drain_storage_events(mut app, ev_ch)
                 flush_storage_commands(mut app, cmd_ch, cancel)
-                let license_changed = drain_license_events(mut app, lic_ev_ch)
-                flush_license_commands(mut app, lic_cmd_ch)
+                let contributor_changed = drain_contributor_events(mut app, contrib_ev_ch)
+                flush_contributor_commands(mut app, contrib_cmd_ch)
                 if app.storage_scanning {
                     let ps = main_progress_snapshot(prog)
                     if !main_progress_equals(app.storage_progress.clone(), ps.clone()) {
@@ -614,7 +480,7 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
                         storage_changed = true
                     }
                 }
-                if storage_changed || license_changed { w.invalidate() }
+                if storage_changed || contributor_changed { w.invalidate() }
                 tray_key = sync_tray_icon(app.settings.tray, app.snap.status, tray_timer.elapsed_ms(), tray_key)
                 let want_motion = motion_pref(app.settings.appearance.motion)
                 if want_motion != motion_now {
@@ -638,15 +504,15 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
         let _ = cmd_ch.try_send(move StorageCmd.Stop)
         let draining = true
         while draining {
-            match lic_cmd_ch.try_recv() {
+            match contrib_cmd_ch.try_recv() {
                 .Ok { value } => { let _ = value }
                 .Err { error } => { draining = false }
             }
         }
-        let _ = lic_cmd_ch.try_send(move LicenseCmd.Stop)
-        std.tasks.Task.join_ok(move lic_worker)
-        std.sync.Channel.release<LicenseCmd>(move lic_cmd_ch)
-        std.sync.Channel.release<LicenseEvent>(move lic_ev_ch)
+        let _ = contrib_cmd_ch.try_send(move ContributorCmd.Stop)
+        std.tasks.Task.join_ok(move contrib_worker)
+        std.sync.Channel.release<ContributorCmd>(move contrib_cmd_ch)
+        std.sync.Channel.release<ContributorEvent>(move contrib_ev_ch)
         std.tasks.Task.join_ok(move worker)
         std.sync.Channel.release<StorageCmd>(move cmd_ch)
         std.sync.Channel.release<StorageEvent>(move ev_ch)

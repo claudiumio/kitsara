@@ -1,7 +1,7 @@
 namespace kitsara
 
-/// Weekly automatic cleanup of safe items: runs at most once every 7 days, only with an
-/// active license and the preference on. Never touches review items, never uses AI.
+/// Weekly automatic cleanup of safe items: runs at most once every 7 days when the
+/// preference is on. Never touches review items, never uses AI.
 pub const WEEK_SECS: u64 = 604800u64
 pub const AUTO_TICK_MS: u64 = 1800000u64
 

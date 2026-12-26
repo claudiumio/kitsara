@@ -1,0 +1,47 @@
+namespace kitsara
+
+pub enum ContributorCmd {
+    RequestCode { email: str }
+    VerifyCode { email: str, code: str }
+    Stop
+}
+
+pub enum ContributorEvent {
+    CodeRequested { result: RequestOutcome }
+    CodeVerified { result: VerifyOutcome }
+}
+
+pub fn contributor_worker_loop(
+    cmd_ch: std.sync.Channel<ContributorCmd>,
+    ev_ch: std.sync.Channel<ContributorEvent>,
+) needs { std.sys.Process, std.sys.Env } {
+    let running = true
+    while running {
+        let received = cmd_ch.recv_timeout(200_000_000u64)
+        match received {
+            .Ok { value } => {
+                match value {
+                    .RequestCode { email } => {
+                        let result = request_contributor_code(email)
+                        let _ = ev_ch.try_send(move ContributorEvent.CodeRequested { result })
+                    }
+                    .VerifyCode { email, code } => {
+                        let result = verify_contributor_code(email, code)
+                        let _ = ev_ch.try_send(move ContributorEvent.CodeVerified { result })
+                    }
+                    .Stop => {
+                        running = false
+                    }
+                }
+            }
+            .Err { error } => {
+                match error {
+                    .Timeout => {}
+                    .Closed => {
+                        running = false
+                    }
+                }
+            }
+        }
+    }
+}
