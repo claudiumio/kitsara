@@ -1,8 +1,7 @@
 # Kitsara em Blood
 
 Reescrita do Kitsara na linguagem Blood (anomalyco), já usada como implementação principal no
-branch `blood/rewrite`. O app Tauri 2 continua em `src/` e `src-tauri/` como referência durante a
-transição. Testado com Blood 0.0.20.
+branch `blood/rewrite`. Testado com Blood 0.0.20.
 
 ## O que existe
 
@@ -18,7 +17,7 @@ transição. Testado com Blood 0.0.20.
   zona legível; núcleos lógicos são agrupados por pacote/core físico (SMT não adjacente); a GPU
   usa percentual 0..100. O fallback EXDEV da Lixeira preserva a cópia e o `.trashinfo` se não
   conseguir remover a origem.
-- **Sensores e núcleos**: catálogo com os 1633 rótulos do Tauri e descrição por plataforma, mapa
+- **Sensores e núcleos**: catálogo com os 1633 rótulos de sensores e descrição por plataforma, mapa
   de núcleos M1–M6 (Base/Pro/Max/Ultra) com tabelas SMC e fallback heurístico, temperaturas por
   núcleo, classificação térmica com histerese e pressão.
 - **UI**: Overview, Cores, Processos, Sensores, Potência, Storage e Settings no layout quente e
@@ -50,7 +49,7 @@ transição. Testado com Blood 0.0.20.
   `curl -K -` via stdin para não expor token/corpo em argv. No Linux o shim não tem ponte com
   Secret Service, então `KITSARA2` não conclui login; `KITSARA1` continua funcionando por
   `license.key`.
-- **Testes**: 105 testes Blood cobrindo SMC, sensores, histórico, topologia/telemetria Linux,
+- **Testes**: 107 testes Blood cobrindo SMC, sensores, histórico, topologia/telemetria Linux,
   potência do Overview, K1/K2, Storage, permissões, IA, workers de Storage e licença, limpeza,
   auditoria, validação de symlinks, comandos da UI e configuração curl via stdin.
 
@@ -127,18 +126,18 @@ O identificador é `br.com.claudio.kitsara`.
 
 ## O que ainda falta
 
-- **macOS**: `blood check`, `blood test` (105/105) e `blood build` passaram também no macOS arm64;
+- **macOS**: `blood check`, `blood test` (107/107) e `blood build` passaram também no macOS arm64;
   o binário subiu e permaneceu ativo num smoke com home isolado. A captura visual desta rodada
   foi feita no Linux/Xvfb, não numa janela macOS.
-- **Linux**: a janela funciona, mas o ícone de bandeja/SNI e o menu do app Tauri ainda não foram
+- **Linux**: a janela funciona, mas o ícone de bandeja/SNI e o menu do app ainda não foram
   implementados no shim Linux; notificações usam `notify-send` quando disponível.
 - **Licença KITSARA2**: o servidor só aceita HTTP em loopback (`http://127.0.0.1:4321` ou
   `KITSARA_LICENSE_URL` em loopback); HTTPS de produção e o cofre Secret Service no Linux faltam.
 - **Empacotamento**: não há bundle `.app` assinado/notarizado nem pacote Linux gerado pelo Blood.
 - **IA**: o caminho feliz com Apple Foundation Models reais não foi exercitado; fallback por
   regras e parser estão testados.
-- **Snapshots APFS**: apenas listagem, como no Tauri.
-- **Dados do protótipo Blood anterior**: a migração cobre os caminhos do Tauri e o
+- **Snapshots APFS**: apenas listagem.
+- **Dados do protótipo Blood anterior**: a migração cobre os caminhos do app anterior e o
   `cleanup-log.jsonl`; `settings.json`, `license.key` e `storage-audit.jsonl` do protótipo Blood
   em `Kitsara`/`kitsara` não são importados automaticamente.
 - **Notificação macOS**: best-effort; fechar o app durante uma chamada de rede de licença aguarda
