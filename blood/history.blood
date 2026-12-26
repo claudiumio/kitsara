@@ -1,0 +1,62 @@
+namespace kitsara
+
+/// Rolling three-minute history of the general temperature, one sample per second.
+pub const HISTORY_LEN: u64 = 181u64
+pub const HISTORY_SPAN_SECS: u64 = 180u64
+
+@derive(Copy) pub struct HistorySample {
+    pub temp_c: f32,
+    pub at: u64,
+}
+
+@derive(Copy) pub struct HistoryStats {
+    pub min_c: f32,
+    pub avg_c: f32,
+    pub max_c: f32,
+    pub samples: u64,
+}
+
+pub fn history_push(history: Vec<HistorySample>, value: f32, at: u64) -> Vec<HistorySample> {
+    let out: Vec<HistorySample> = []
+    for sample in history.view_of() {
+        if sample.at > at || at - sample.at > HISTORY_SPAN_SECS { continue }
+        out.push(sample)
+    }
+    out.push(HistorySample { temp_c: value, at })
+    if out.len() > HISTORY_LEN {
+        let trimmed: Vec<HistorySample> = []
+        let start = out.len() - HISTORY_LEN
+        let i = start
+        while i < out.len() {
+            trimmed.push(out[i])
+            i += 1u64
+        }
+        return trimmed
+    }
+    out
+}
+
+pub fn history_values(history: Vec<HistorySample>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for sample in history.view_of() { out.push(sample.temp_c) }
+    out
+}
+
+pub fn history_stats(history: Vec<HistorySample>) -> Option<HistoryStats> {
+    if history.is_empty() { return Option<HistoryStats>.None }
+    let min = history[0u64].temp_c
+    let max = history[0u64].temp_c
+    let sum = 0.0f32
+    for sample in history.view_of() {
+        let v = sample.temp_c
+        if v < min { min = v }
+        if v > max { max = v }
+        sum += v
+    }
+    Option<HistoryStats>.Some(HistoryStats {
+        min_c: min,
+        avg_c: sum / history.len().to_f32(),
+        max_c: max,
+        samples: history.len(),
+    })
+}

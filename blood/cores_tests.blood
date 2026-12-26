@@ -1,0 +1,60 @@
+namespace kitsara
+
+fn key_list(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in items { out.push(k.clone()) }
+    out
+}
+
+test "m2 base uses calibrated middle sensors per core" {
+    let available = key_list(["Tp00","Tp01","Tp02","Tp04","Tp05","Tp06","Tp08","Tp09","Tp0A","Tp0C","Tp0D","Tp0E","Tp0a","Tp0b","Tp0c","Tp0e","Tp0f","Tp0g","Tp0i","Tp0j","Tp0k","Tp0m","Tp0n","Tp0o","Tp0q","Tp0r","Tp0s","Te04","Te05","Te06","Tg0e","Tg0f"])
+    let tiers: Vec<(str, u64)> = [("E".clone(), 4u64), ("P".clone(), 4u64)]
+    let map = build_core_map("Apple M2".clone(), tiers, available)
+    assert map.source == "table"
+    assert map.slots.len() == 8u64
+    assert map.slots[0u64].label() == "E1"
+    assert map.slots[0u64].keys[0u64] == "Tp0f"
+    assert map.slots[3u64].label() == "E4"
+    assert map.slots[3u64].keys[0u64] == "Tp0r"
+    assert map.slots[4u64].label() == "P1"
+    assert map.slots[4u64].keys[0u64] == "Tp01"
+    assert map.slots[7u64].keys[0u64] == "Tp0D"
+}
+
+test "variant detection uses brand suffix" {
+    assert variant_for_brand("Apple M2".clone(), 4u64, 4u64) is .Base
+    assert variant_for_brand("Apple M2 Pro".clone(), 4u64, 4u64) is .Pro
+    assert variant_for_brand("Apple M3 Max".clone(), 12u64, 4u64) is .Max
+    assert variant_for_brand("Apple M1 Ultra".clone(), 16u64, 4u64) is .Ultra
+}
+
+test "platform candidates include exact chip variants" {
+    let tiers: Vec<(str, u64)> = [("E".clone(), 4u64), ("P".clone(), 4u64)]
+    let base = platform_candidates("Apple M2".clone(), tiers.clone())
+    assert base[0u64] == "M2 Base"
+    assert base[1u64] == "M2"
+    let pro_tiers: Vec<(str, u64)> = [("E".clone(), 4u64), ("P".clone(), 8u64)]
+    let pro = platform_candidates("Apple M2 Pro".clone(), pro_tiers)
+    assert pro[0u64] == "M2 Pro"
+    assert pro[1u64] == "M2"
+}
+
+test "cpu index follows efficiency first and keeps gaps" {
+    let available = key_list(["Tp00","Tp01","Tp02","Tp04","Tp05","Tp06","Tp08","Tp09","Tp0A","Tp0C","Tp0D","Tp0E","Tp0a","Tp0b","Tp0c","Tp0e","Tp0f","Tp0g","Tp0i","Tp0j","Tp0k","Tp0m","Tp0n","Tp0o","Tp0q","Tp0r","Tp0s","Te04","Te05","Te06"])
+    let tiers: Vec<(str, u64)> = [("P".clone(), 4u64), ("E".clone(), 4u64)]
+    let map = build_core_map("Apple M2".clone(), tiers.clone(), available.clone())
+    assert map.slots[0u64].label() == "P1"
+    assert map.slots[0u64].cpu_index == 4i32
+    assert map.slots[3u64].label() == "P4"
+    assert map.slots[3u64].cpu_index == 7i32
+    assert map.slots[4u64].label() == "E1"
+    assert map.slots[4u64].cpu_index == 0i32
+    assert map.slots[7u64].cpu_index == 3i32
+
+    let without_p1 = key_list(["Tp00","Tp05","Tp06","Tp09","Tp0A","Tp0D","Tp0E","Tp0a","Tp0b","Tp0c","Tp0e","Tp0f","Tp0g","Tp0i","Tp0j","Tp0k","Tp0m","Tp0n","Tp0o","Tp0q","Tp0r","Tp0s","Te04","Te05","Te06"])
+    let gapped = build_core_map("Apple M2".clone(), tiers, without_p1)
+    assert gapped.slots[0u64].label() == "P1"
+    assert gapped.slots[0u64].tier_index == 0u64
+    assert gapped.slots[0u64].cpu_index == 4i32
+    assert gapped.slots.len() == 7u64
+}

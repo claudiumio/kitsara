@@ -1,0 +1,125 @@
+namespace kitsara
+
+pub fn fmt_number(value: f32, decimals: u64) -> str {
+    std.text.fmt_f32_fixed(value, decimals)
+}
+
+pub fn fmt_temp(value: f32) -> str {
+    "${fmt_number(value, 1u64)} °C"
+}
+
+pub fn fmt_opt_temp(value: Option<f32>) -> str {
+    match value {
+        .Some(v) => fmt_temp(v)
+        .None => "—"
+    }
+}
+
+pub fn fmt_opt_temp_value(value: Option<f32>) -> str {
+    match value {
+        .Some(v) => fmt_number(v, 1u64)
+        .None => "—"
+    }
+}
+
+pub fn temp_display_width(value: Option<f32>, pt: f32) -> f32 {
+    match value {
+        .Some(v) => if v >= 100.0 { pt * 2.85 } else { pt * 2.25 },
+        .None => pt * 0.95
+    }
+}
+
+pub fn fmt_tray_temp(value: Option<f32>) -> str {
+    match value {
+        .Some(v) => if std.f32.is_finite(v) { "${fmt_number(v, 0u64)}°C" } else { "—°C" }
+        .None => "—°C"
+    }
+}
+
+pub fn fmt_watts_value(value: f32) -> str {
+    if value < 10.0 { fmt_number(value, 1u64) } else { fmt_number(value, 0u64) }
+}
+
+pub fn fmt_watts(value: f32) -> str {
+    "${fmt_watts_value(value)} W"
+}
+
+pub fn fmt_opt_watts(value: Option<f32>) -> str {
+    match value {
+        .Some(v) => fmt_watts(v)
+        .None => "—"
+    }
+}
+
+pub fn fmt_percent(value: f32) -> str {
+    "${fmt_number(value, 0u64)}%"
+}
+
+pub fn fmt_frequency(mhz: u64) -> str {
+    if mhz >= 1000u64 {
+        "${fmt_number((mhz.to_f32()) / 1000.0, 2u64)} GHz"
+    } else {
+        "${mhz} MHz"
+    }
+}
+
+pub fn fmt_bytes(bytes: u64) -> str {
+    let gib = bytes.to_f64() / 1073741824.0
+    if gib >= 1.0 { return "${fmt_number(gib.to_f32(), 1u64)} GB" }
+    let mib = bytes.to_f64() / 1048576.0
+    if mib >= 1.0 { return "${fmt_number(mib.to_f32(), 0u64)} MB" }
+    let kib = bytes.to_f64() / 1024.0
+    if kib >= 1.0 { return "${fmt_number(kib.to_f32(), 0u64)} KB" }
+    "${bytes} B"
+}
+
+pub fn fmt_age_secs(now: u64, then: u64) -> str {
+    if then == 0u64 { return "never".clone() }
+    if now <= then { return "just now".clone() }
+    let d = now - then
+    if d < 60u64 { return "just now".clone() }
+    if d < 3600u64 { return "${d / 60u64} min ago" }
+    if d < 86400u64 { return "${d / 3600u64} h ago" }
+    "${d / 86400u64} d ago"
+}
+
+pub fn fmt_watts_opt(value: Option<f32>) -> str {
+    match value {
+        .Some(v) => fmt_watts(v)
+        .None => "—"
+    }
+}
+
+fn date_ymd_utc(secs: u64) -> (u64, u64, u64) {
+    let days = secs / 86400u64
+    let z = days + 719468u64
+    let era = z / 146097u64
+    let doe = z - era * 146097u64
+    let yoe = (doe - doe / 1460u64 + doe / 36524u64 - doe / 146096u64) / 365u64
+    let y = yoe + era * 400u64
+    let doy = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
+    let mp = (5u64 * doy + 2u64) / 153u64
+    let d = doy - (153u64 * mp + 2u64) / 5u64 + 1u64
+    let m = if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }
+    let year = if m <= 2u64 { y + 1u64 } else { y }
+    (year, m, d)
+}
+
+pub fn fmt_date_utc(secs: u64) -> str {
+    let (year, m, d) = date_ymd_utc(secs)
+    let months: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    "${d} ${months[m - 1u64].clone()} ${year}"
+}
+
+pub fn fmt_short_date_utc(secs: u64) -> str {
+    let (year, m, d) = date_ymd_utc(secs)
+    let months: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    "${months[m - 1u64].clone()} ${d}, ${year}"
+}
+
+pub fn fmt_history_date_utc(secs: u64) -> str {
+    let (year, m, d) = date_ymd_utc(secs)
+    let months: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let _year = year
+    "${months[m - 1u64].clone()} ${d}"
+}

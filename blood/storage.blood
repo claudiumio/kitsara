@@ -1,0 +1,1957 @@
+namespace kitsara
+
+pub const DAY_SECS: u64 = 86400u64
+pub const LARGE_ITEM_BYTES: u64 = 524288000u64
+const PROGRESS_EVERY_NS: u64 = 140000000u64
+const PROJECT_DEPTH_MAX: u64 = 8u64
+
+@derive(Copy, Eq) pub enum Risk { Safe, Review, Protected }
+
+@derive(Copy, Eq) pub enum StorageKind {
+    ThirdPartyCache, AppleCache, Homebrew, Yarn, Npm, DotCache, DevCache, BuildCache,
+    ModelCache, PackageCache, UserLog, XcodeDerived, XcodeArchives, XcodeDeviceSupport,
+    SimulatorDevices, SimulatorCaches, IosBackup, Temp, Installer, ProjectArtifact,
+    LargeFile, InstalledApp, ProtectedArea,
+}
+
+pub struct RuleInfo {
+    pub id: str,
+    pub category: str,
+    pub risk: Risk,
+    pub reason: str,
+}
+
+fn rule(id: str, category: str, risk: Risk, reason: str) -> RuleInfo {
+    RuleInfo { id: id.clone(), category: category.clone(), risk, reason: reason.clone() }
+}
+
+pub fn classify_kind(kind: StorageKind, age_days: u64) -> Option<RuleInfo> {
+    match kind {
+        .ThirdPartyCache => Option<RuleInfo>.Some(rule("cache.third_party", "App caches", .Safe, "App cache that can be rebuilt the next time the app runs."))
+        .AppleCache => Option<RuleInfo>.Some(rule("cache.apple", "Apple caches", .Review, "Apple cache. Check the app before removing it."))
+        .Homebrew => Option<RuleInfo>.Some(rule("cache.homebrew", "Developer caches", .Safe, "Homebrew download cache. Homebrew downloads it again when needed."))
+        .Yarn => Option<RuleInfo>.Some(rule("cache.yarn", "Developer caches", .Safe, "Yarn package cache. Yarn downloads packages again when needed."))
+        .Npm => Option<RuleInfo>.Some(rule("cache.npm", "Developer caches", .Safe, "npm package cache. npm downloads packages again when needed."))
+        .DotCache => Option<RuleInfo>.Some(rule("cache.dot", "Developer caches", .Safe, "Tool cache in ~/.cache that can be rebuilt."))
+        .DevCache => Option<RuleInfo>.Some(rule("cache.dev", "Developer caches", .Safe, "Package download cache. The tool downloads the packages again when needed."))
+        .BuildCache => Option<RuleInfo>.Some(rule("cache.build", "Developer caches", .Review, "Build or dependency cache. Check whether your next build can run offline."))
+        .ModelCache => Option<RuleInfo>.Some(rule("cache.model", "AI models", .Review, "Downloaded AI/ML model cache. Check before removing to avoid large re-downloads."))
+        .PackageCache => Option<RuleInfo>.Some(rule("cache.package", "Package caches", .Review, "System package cache. Listed for information only; removing it needs root."))
+        .UserLog => Option<RuleInfo>.Some(rule("logs.user", "Logs", .Safe, "App log. Apps create new logs when they need them."))
+        .XcodeDerived => Option<RuleInfo>.Some(rule("dev.xcode", "Developer caches", .Safe, "Xcode build data. Xcode rebuilds it when needed."))
+        .SimulatorCaches => Option<RuleInfo>.Some(rule("dev.xcode", "Developer caches", .Safe, "Simulator or SwiftUI preview cache. Xcode rebuilds it when needed."))
+        .XcodeArchives => Option<RuleInfo>.Some(rule("dev.xcode.archives", "Developer files", .Review, "Xcode archive. Keep it if you still ship this build."))
+        .XcodeDeviceSupport => Option<RuleInfo>.Some(rule("dev.xcode.device_support", "Developer files", .Review, "Xcode device debug symbols. Xcode re-extracts them when you reconnect the device."))
+        .SimulatorDevices => Option<RuleInfo>.Some(rule("dev.simulator.devices", "Developer files", .Review, "Simulator device. Check whether you still need its data."))
+        .IosBackup => Option<RuleInfo>.Some(rule("backup.ios", "iPhone backups", .Review, "iPhone or iPad backup. Keep it if you may need to restore a device."))
+        .Temp => if age_days >= 1u64 {
+            Option<RuleInfo>.Some(rule("tmp.user", "Temporary files", .Safe, "Temporary file left by an app more than a day ago."))
+        } else { Option<RuleInfo>.None }
+        .Installer => Option<RuleInfo>.Some(rule("downloads.installer", "Installers", .Review, "Installer in Downloads. Check it before removing."))
+        .ProjectArtifact => Option<RuleInfo>.Some(rule("dev.project_artifact", "Project build artifacts", .Review, "Project build or dependency folder. Rebuild anytime with your build tool or package manager."))
+        .LargeFile => Option<RuleInfo>.Some(rule("large.file", "Large items", .Review, "Large file. Listed for information only; Kitsara does not remove it."))
+        .InstalledApp => Option<RuleInfo>.Some(rule("apps.installed", "Applications", .Protected, "Installed app. Remove it with its own uninstaller."))
+        .ProtectedArea => Option<RuleInfo>.Some(rule("protected.user", "Personal files", .Protected, "Protected personal area. Kitsara never removes it."))
+    }
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+pub struct AiStatus {
+    pub available: bool = false,
+    pub label: str = "Rules only",
+    pub detail: Option<str> = Option<str>.None,
+}
+
+pub fn rules_only_ai(detail: Option<str>) -> AiStatus {
+    AiStatus { available: false, label: "Rules only".clone(), detail: detail.clone() }
+}
+
+pub struct StorageItem {
+    pub id: str,
+    pub path: str,
+    pub display_path: str,
+    pub name: str,
+    pub kind: str,
+    pub size_bytes: u64,
+    pub modified_at: u64,
+    pub rule_id: str,
+    pub category: str,
+    pub risk: Risk,
+    pub owner: Option<str>,
+    pub reason: str,
+    pub ai_explanation: Option<str> = Option<str>.None,
+    pub ai_confidence: Option<f32> = Option<f32>.None,
+    pub reveal_in_finder: bool = true,
+    pub large: bool,
+    pub selectable: bool,
+}
+
+pub struct StorageScan {
+    pub scan_id: str = "",
+    pub scanned_at: u64,
+    pub duration_ms: u64,
+    pub disk_total: u64,
+    pub disk_free: u64,
+    pub fda: bool = true,
+    pub ai: AiStatus = AiStatus { available: false, label: "Rules only", detail: Option<str>.None },
+    pub volume_name: str = "Disk",
+    pub items: Vec<StorageItem>,
+    pub safe_items: Vec<StorageItem> = [],
+    pub review_items: Vec<StorageItem> = [],
+    pub protected_items: Vec<StorageItem> = [],
+    pub large_items: Vec<StorageItem> = [],
+    pub safe_bytes: u64,
+    pub review_bytes: u64,
+    pub protected_bytes: u64,
+    pub large_bytes: u64,
+    pub warnings: Vec<str>,
+    pub snapshots: Vec<SnapshotInfo> = [],
+}
+
+pub struct CleanupRequest {
+    pub scan_id: str = "",
+    pub item_ids: Vec<str> = [],
+    pub safe_only: bool = false,
+}
+
+pub struct CleanupOutcome {
+    pub moved: u64,
+    pub moved_bytes: u64,
+    pub failed: u64,
+    pub audit_failed: bool,
+    pub message: str,
+    pub warnings: Vec<str> = [],
+    pub error: str = "",
+}
+
+pub struct ScanProgress {
+    pub scan_id: str = "",
+    pub phase: str = "",
+    pub scanned_items: u64 = 0u64,
+    pub scanned_bytes: u64 = 0u64,
+    pub safe_bytes: u64 = 0u64,
+    pub review_bytes: u64 = 0u64,
+    pub current_path: Option<str> = Option<str>.None,
+}
+
+pub fn empty_scan_progress() -> ScanProgress {
+    ScanProgress { scan_id: "", phase: "", scanned_items: 0u64, scanned_bytes: 0u64, safe_bytes: 0u64, review_bytes: 0u64, current_path: Option<str>.None }
+}
+
+fn home_dir() -> str needs { std.sys.Env } {
+    match std.sys.home_dir() {
+        .Some(h) => h
+        .None => "/"
+    }
+}
+
+pub fn join_path(dir: str, name: str) -> str {
+    if dir.len == 0u64 { return name.clone() }
+    if dir.byte(dir.len - 1u64) == 47u8 { return "${dir}${name}" }
+    "${dir}/${name}"
+}
+
+fn file_name_of(path: str) -> str {
+    std.path.file_name_in(std.path.PathFlavor.Posix, path) catch { std.NotFound { .. } => "" }
+}
+
+fn extension_of(path: str) -> str {
+    std.path.extension_in(std.path.PathFlavor.Posix, path) catch { std.NotFound { .. } => "" }
+}
+
+fn parent_of(path: str) -> str {
+    std.path.parent_in(std.path.PathFlavor.Posix, path) catch { std.NotFound { .. } => "" }
+}
+
+fn display_path(path: str, home: str) -> str {
+    if path == home { return "~" }
+    if home != "/" && path.starts_with(home) && path.len > home.len && path.byte(home.len) == 47u8 {
+        "~${path[home.len..]}"
+    } else {
+        path.clone()
+    }
+}
+
+fn under(path: str, root: str) -> bool {
+    if root == "/" { return path.starts_with("/") && path.len > 1u64 }
+    if path == root { return false }
+    if !path.starts_with(root) { return false }
+    path.len > root.len && path.byte(root.len) == 47u8
+}
+
+fn normalize_posix(path: str) -> Option<str> {
+    if path.len == 0u64 { return .None }
+    let abs = path.byte(0u64) == 47u8
+    let parts = path.split("/")
+    let stack: Vec<str> = []
+    for part in parts.view_of() {
+        if part == "" || part == "." { continue }
+        if part == ".." {
+            if stack.is_empty() {
+                if abs { continue } else { return .None }
+            } else {
+                let _ = stack.pop() catch { std.NotFound { .. } => "" }
+            }
+        } else {
+            stack.push(part.clone())
+        }
+    }
+    let out = ""
+    if abs { out.push("/") }
+    let i: u64 = 0u64
+    while i < stack.len() {
+        if i > 0u64 && out.len > 1u64 { out.push("/") }
+        out.push(stack[i].clone())
+        i += 1u64
+    }
+    if out.len == 0u64 { return Option<str>.Some(".".clone()) }
+    Option<str>.Some(out)
+}
+
+fn has_control(path: str) -> bool {
+    for i in 0..path.len {
+        if path.byte(i) < 32u8 { return true }
+    }
+    false
+}
+
+const SYSTEM_ROOTS: [str; 23] = [
+    "/System", "/bin", "/sbin", "/usr", "/private", "/dev", "/Applications", "/Library",
+    "/Volumes", "/Network", "/cores", "/boot", "/etc", "/lib", "/lib64", "/nix", "/opt",
+    "/proc", "/run", "/snap", "/srv", "/sys", "/var/lib",
+]
+
+const PRIVATE_HOME_PATHS: [str; 30] = [
+    "Documents", "Desktop", "Pictures", "Music", "Movies", "Videos", "Library/Mail",
+    "Library/Messages", "Library/Safari", "Library/Photos", "Library/Keychains",
+    "Library/CloudStorage", "Library/Mobile Documents",
+    "Library/Application Support/AddressBook", "Library/Calendars", "Library/Reminders",
+    "Library/Accounts", "Library/Cookies", "Library/Containers", "Library/Group Containers",
+    ".config", ".gnupg", ".password-store", ".ssh", ".mozilla", "snap",
+    ".local/share/containers", ".local/share/flatpak", ".local/share/keyrings",
+    ".local/share/Trash",
+]
+
+const MAC_PRIVATE_HOME_PATHS: [str; 19] = [
+    "Documents", "Desktop", "Pictures", "Music", "Movies", "Library/Mail",
+    "Library/Messages", "Library/Safari", "Library/Photos", "Library/Keychains",
+    "Library/CloudStorage", "Library/Mobile Documents",
+    "Library/Application Support/AddressBook", "Library/Calendars", "Library/Reminders",
+    "Library/Accounts", "Library/Cookies", "Library/Containers", "Library/Group Containers",
+]
+
+const LINUX_PRIVATE_HOME_PATHS: [str; 15] = [
+    "Documents", "Desktop", "Pictures", "Music", "Videos", ".config", ".gnupg",
+    ".password-store", ".ssh", ".mozilla", "snap", ".local/share/containers",
+    ".local/share/flatpak", ".local/share/keyrings", ".local/share/Trash",
+]
+
+fn is_protected(path: str, home: str, tmpdir: str) -> bool {
+    let norm = match normalize_posix(path) {
+        .Some(p) => p
+        .None => return true
+    }
+    let home_n = match normalize_posix(home) {
+        .Some(p) => p
+        .None => return true
+    }
+    let tmp_n = match normalize_posix(tmpdir) {
+        .Some(p) => p
+        .None => return true
+    }
+    let in_tmp = norm == tmp_n || under(norm.clone(), tmp_n)
+    if !in_tmp {
+        for root in SYSTEM_ROOTS {
+            if norm == root || under(norm.clone(), root.clone()) { return true }
+        }
+    }
+    if norm == home_n { return true }
+    for rel in PRIVATE_HOME_PATHS {
+        let protected_path = join_path(home_n.clone(), rel.clone())
+        if norm == protected_path || under(norm.clone(), protected_path) { return true }
+    }
+    false
+}
+
+fn private_paths_for_platform() -> Vec<str> {
+    let out: Vec<str> = []
+    if std.os.target() is .MacOs {
+        for rel in MAC_PRIVATE_HOME_PATHS { out.push(rel.clone()) }
+    } else {
+        for rel in LINUX_PRIVATE_HOME_PATHS { out.push(rel.clone()) }
+    }
+    out
+}
+
+pub fn is_log_name(name: str) -> bool {
+    name.ends_with(".log") || name.contains(".log.")
+}
+
+fn artifact_owner(path: str) -> Option<str> needs { std.sys.Fs } {
+    let name = file_name_of(path.clone())
+    let parent = parent_of(path.clone())
+    if parent == "" { return .None }
+    if name == "node_modules" {
+        if exists_file(join_path(parent, "package.json")) { return Option<str>.Some("Node.js".clone()) }
+        return .None
+    }
+    if name == ".next" {
+        if exists_file(join_path(parent, "package.json")) { return Option<str>.Some("Next.js".clone()) }
+        return .None
+    }
+    if name == "target" {
+        if exists_file(join_path(parent.clone(), "Cargo.toml")) { return Option<str>.Some("Rust".clone()) }
+        if exists_file(join_path(parent, "pom.xml")) { return Option<str>.Some("Maven".clone()) }
+        return .None
+    }
+    if name == ".build" {
+        if exists_file(join_path(parent, "Package.swift")) { return Option<str>.Some("Swift".clone()) }
+        return .None
+    }
+    if name == "Pods" {
+        if exists_file(join_path(parent, "Podfile")) { return Option<str>.Some("CocoaPods".clone()) }
+        return .None
+    }
+    .None
+}
+
+fn exists_file(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    st.kind is std.sys.FileKind.File
+}
+
+fn list_dir(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => return [] }
+    entries
+}
+
+priv fn stat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(st)
+}
+
+fn lstat_opt(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(st)
+}
+
+fn tree_size(path: str, st: std.sys.Stat) -> Option<u64> needs { Platform } {
+    if !(st.kind is std.sys.FileKind.Dir) { return .Some(st.len) }
+    let size = Platform.ks_dir_size(std.bytes.of_str(path.clone()), 12000u64)
+    if size == 0u64 && Platform.ks_dir_exhausted() != 0i32 { return .None }
+    .Some(size)
+}
+
+fn is_installer_name(path: str) -> bool {
+    let ext = std.text.lower(extension_of(path))
+    if std.os.target() is .MacOs {
+        ext == "dmg" || ext == "pkg" || ext == "zip"
+    } else {
+        ext == "pkg" || ext == "dmg" || ext == "appimage" || ext == "deb" || ext == "rpm" || ext == "iso"
+    }
+}
+
+fn friendly_bundle(bundle: str) -> str {
+    if bundle == "com.google.Chrome" { return "Google Chrome".clone() }
+    if bundle == "com.microsoft.VSCode" { return "Visual Studio Code".clone() }
+    if bundle == "com.microsoft.edgemac" { return "Microsoft Edge".clone() }
+    if bundle == "com.tinyspeck.slackmacgap" { return "Slack".clone() }
+    if bundle == "com.spotify.client" { return "Spotify".clone() }
+    if bundle == "com.hnc.Discord" { return "Discord".clone() }
+    if bundle == "com.apple.dt.Xcode" { return "Xcode".clone() }
+    if bundle == "dev.zed.Zed" { return "Zed".clone() }
+    if bundle == "com.github.GitHubClient" { return "GitHub Desktop".clone() }
+    if bundle == "org.swift.swiftpm" { return "SwiftPM".clone() }
+    if bundle == "CocoaPods" { return "CocoaPods".clone() }
+    if bundle == "pip" { return "pip".clone() }
+    if bundle == "Cypress" { return "Cypress".clone() }
+    if bundle == "ms-playwright" { return "Playwright".clone() }
+    if bundle == "Electron" { return "Electron".clone() }
+    if bundle == "com.docker.docker" { return "Docker".clone() }
+    if bundle == "com.anthropic.claudefordesktop" { return "Claude".clone() }
+    if bundle == "com.openai.chat" { return "ChatGPT".clone() }
+    if bundle.starts_with("com.jetbrains.") { return "JetBrains".clone() }
+    if bundle.starts_with("com.apple.") { return "Apple".clone() }
+    bundle.clone()
+}
+
+fn owner_for(path: str, kind: StorageKind) -> Option<str> needs { std.sys.Fs } {
+    match kind {
+        .ThirdPartyCache | .AppleCache => Option<str>.Some(friendly_bundle(file_name_of(path))),
+        .InstalledApp => {
+            let n = file_name_of(path)
+            if n.ends_with(".app") {
+                let cut = n.len - 4u64
+                Option<str>.Some(n[0..cut].clone())
+            } else {
+                Option<str>.Some(n)
+            }
+        }
+        .Homebrew => Option<str>.Some("Homebrew".clone()),
+        .Yarn => Option<str>.Some("Yarn".clone()),
+        .Npm => Option<str>.Some("npm".clone()),
+        .XcodeDerived | .XcodeArchives | .XcodeDeviceSupport => Option<str>.Some("Xcode".clone()),
+        .SimulatorCaches | .SimulatorDevices => Option<str>.Some("Simulator".clone()),
+        .ModelCache => Option<str>.Some("AI Models".clone()),
+        .DevCache => {
+            if path.contains("/.cargo/") { Option<str>.Some("Cargo".clone()) }
+            else if path.contains("/.rustup/") { Option<str>.Some("Rustup".clone()) }
+            else if path.contains("/.bun/") { Option<str>.Some("Bun".clone()) }
+            else if path.contains("/pnpm/") { Option<str>.Some("pnpm".clone()) }
+            else if path.contains("/go/pkg/mod/") { Option<str>.Some("Go".clone()) }
+            else { .None }
+        }
+        .BuildCache => {
+            if path.contains("/.gradle/") { Option<str>.Some("Gradle".clone()) }
+            else if path.contains("/.m2/") { Option<str>.Some("Maven".clone()) }
+            else { .None }
+        }
+        .ProjectArtifact => artifact_owner(path),
+        _ => .None
+    }
+}
+
+fn name_for(path: str, kind: StorageKind, display: str) -> str {
+    match kind {
+        .Npm => "npm cache".clone(),
+        .DevCache => {
+            if path.ends_with(".bun/install/cache") { return "Bun cache".clone() }
+            if path.ends_with(".rustup/downloads") { return "Rustup downloads".clone() }
+            if path.ends_with(".rustup/tmp") { return "Rustup temp".clone() }
+            let n = file_name_of(path)
+            if n != "" { n } else { display.clone() }
+        }
+        .BuildCache => {
+            if path.ends_with(".m2/repository") { return "Maven repository".clone() }
+            let n = file_name_of(path)
+            if n != "" { n } else { display.clone() }
+        }
+        .ProjectArtifact => {
+            let dir = file_name_of(path.clone())
+            let project = file_name_of(parent_of(path))
+            if project != "" { "${project}/${dir}" } else { dir }
+        }
+        _ => {
+            let n = file_name_of(path)
+            if n != "" { n } else { display.clone() }
+        }
+    }
+}
+
+fn kind_label(kind: StorageKind) -> str {
+    match kind {
+        .ThirdPartyCache => "third_party_cache"
+        .AppleCache => "apple_cache"
+        .Homebrew => "homebrew"
+        .Yarn => "yarn"
+        .Npm => "npm"
+        .DotCache => "dot_cache"
+        .DevCache => "dev_cache"
+        .BuildCache => "build_cache"
+        .ModelCache => "model_cache"
+        .PackageCache => "package_cache"
+        .UserLog => "user_log"
+        .XcodeDerived => "xcode_derived"
+        .XcodeArchives => "xcode_archives"
+        .XcodeDeviceSupport => "xcode_device_support"
+        .SimulatorDevices => "simulator_devices"
+        .SimulatorCaches => "simulator_caches"
+        .IosBackup => "ios_backup"
+        .Temp => "temp"
+        .Installer => "installer"
+        .ProjectArtifact => "project_artifact"
+        .LargeFile => "large_file"
+        .InstalledApp => "installed_app"
+        .ProtectedArea => "protected_area"
+    }
+}
+
+fn node_kind_name(kind: std.sys.FileKind) -> str {
+    match kind {
+        .Dir => "folder".clone()
+        .File => "file".clone()
+        .Symlink => "link".clone()
+        _ => "other".clone()
+    }
+}
+
+struct ScanWork {
+    scan_id: str,
+    home: str,
+    tmpdir: str,
+    now: u64,
+    items: Vec<StorageItem>,
+    seen: Vec<str>,
+    warnings: Vec<str>,
+    scanned_items: u64,
+    scanned_bytes: u64,
+    safe_bytes: u64,
+    review_bytes: u64,
+    permission_denied: u64,
+    skipped_denied: u64,
+    fda: bool,
+    last_emit_ns: u64,
+    access: AccessMemory,
+    native_probe: bool,
+    enforce_owner: bool,
+}
+
+fn vec_has(values: Vec<str>, needle: str) -> bool {
+    for value in values.view_of() {
+        if value == needle { return true }
+    }
+    false
+}
+
+fn publish_progress(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, next: ScanProgress) {
+    let _ = std.sync.Shared.with_mutex<ScanProgress, ()>(prog, |mut p: ScanProgress| -> () {
+        p = next.clone()
+    })
+}
+
+fn progress_snapshot(work: ScanWork, phase: str, current: Option<str>) -> ScanProgress {
+    ScanProgress {
+        scan_id: work.scan_id.clone(),
+        phase: phase.clone(),
+        scanned_items: work.scanned_items,
+        scanned_bytes: work.scanned_bytes,
+        safe_bytes: work.safe_bytes,
+        review_bytes: work.review_bytes,
+        current_path: current.clone(),
+    }
+}
+
+fn emit_phase(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, mut work: ScanWork, phase: str) {
+    publish_progress(prog, progress_snapshot(work.clone(), phase, Option<str>.None))
+    work.last_emit_ns = std.perf.now_ns()
+}
+
+fn emit_path(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, mut work: ScanWork, phase: str, path: str) {
+    publish_progress(prog, progress_snapshot(work.clone(), phase, Option<str>.Some(path.clone())))
+    work.last_emit_ns = std.perf.now_ns()
+}
+
+fn work_cancelled(cancel: std.sync.Atomic<u64>) -> bool {
+    let flag = cancel.load(std.sync.Ordering.Relaxed)
+    flag != 0u64
+}
+
+fn work_full_disk_access(mut work: ScanWork) -> bool needs { Platform } {
+    if !work.native_probe {
+        work.fda = true
+        return true
+    }
+    match work.access.fda {
+        .Some(true) => {
+            work.fda = true
+            return true
+        }
+        _ => {}
+    }
+    let granted = Platform.ks_has_full_disk_access(std.bytes.of_str(work.home.clone())) == 1i32
+    let now = work.now
+    if granted {
+        match work.access.fda {
+            .Some(false) => access_clear_denied(mut work.access)
+            _ => {}
+        }
+    }
+    access_set_fda(mut work.access, granted, now)
+    work.fda = granted
+    granted
+}
+
+fn work_folder_allowed(mut work: ScanWork, path: str) -> bool needs { Platform } {
+    if !work.native_probe { return true }
+    let is_mac = std.os.target() is .MacOs
+    let now = work.now
+    if is_mac {
+        match access_state(work.access.clone(), path.clone()) {
+            .Some(state) => if state == "denied" {
+                work.skipped_denied = work.skipped_denied.saturating_add(1u64)
+                return false
+            }
+            .None => {}
+        }
+    }
+    let readable = Platform.ks_dir_readable(std.bytes.of_str(path.clone()))
+    if readable == 1i32 {
+        match access_state(work.access.clone(), path.clone()) {
+            .Some(state) => if state != "granted" {
+                access_set(mut work.access, path, "granted".clone(), now)
+            }
+            .None => access_set(mut work.access, path, "granted".clone(), now)
+        }
+        true
+    } else if readable == 0i32 {
+        access_set(mut work.access, path, "denied".clone(), now)
+        work.skipped_denied = work.skipped_denied.saturating_add(1u64)
+        work.permission_denied = work.permission_denied.saturating_add(1u64)
+        false
+    } else {
+        false
+    }
+}
+
+fn push_item(
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    cancel: std.sync.Atomic<u64>,
+    mut work: ScanWork,
+    raw_path: str,
+    kind: StorageKind,
+    large_flag: bool,
+) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    let path = match normalize_posix(raw_path) {
+        .Some(p) => p
+        .None => return
+    }
+    if vec_has(work.seen.clone(), path.clone()) { return }
+    let st = match lstat_opt(path.clone()) {
+        .Some(s) => s
+        .None => return
+    }
+    if st.kind is std.sys.FileKind.Symlink { return }
+    if kind is .Temp && work.enforce_owner {
+        if Platform.ks_temp_owned(std.bytes.of_str(path.clone())) != 1i32 { return }
+    }
+    let size: u64 = if st.kind is std.sys.FileKind.Dir {
+        match tree_size(path.clone(), st) {
+            .Some(s) => s
+            .None => return
+        }
+    } else { st.len }
+    if size == 0u64 { return }
+    work.scanned_items = work.scanned_items.saturating_add(1u64)
+    work.scanned_bytes = work.scanned_bytes.saturating_add(size)
+    let mtime_secs: u64 = if st.modified.ns > 0i64 { (st.modified.ns / 1000000000i64).to_u64() } else { 0u64 }
+    let age_days: u64 = if mtime_secs == 0u64 { 0u64 } else { work.now.saturating_sub(mtime_secs) / DAY_SECS }
+    let dangerous = is_protected(path.clone(), work.home.clone(), work.tmpdir.clone())
+    let info = match if dangerous {
+        classify_kind(.ProtectedArea, 0u64)
+    } else {
+        classify_kind(kind, age_days)
+    } {
+        .Some(r) => r
+        .None => return
+    }
+    let risk: Risk = if dangerous { .Protected } else { info.risk }
+    let is_large = large_flag || kind is .LargeFile
+    let display = display_path(path.clone(), work.home.clone())
+    let name = name_for(path.clone(), kind, display.clone())
+    let owner = owner_for(path.clone(), kind)
+    let node_kind = node_kind_name(st.kind)
+    let selectable = !(risk is .Protected) && !is_large && !(kind is .PackageCache)
+    work.seen.push(path.clone())
+    if selectable {
+        match risk {
+            .Safe => work.safe_bytes = work.safe_bytes.saturating_add(size)
+            .Review => work.review_bytes = work.review_bytes.saturating_add(size)
+            .Protected => {}
+        }
+    }
+    work.items.push(StorageItem {
+        id: path.clone(),
+        path: path.clone(),
+        display_path: display.clone(),
+        name,
+        kind: node_kind,
+        size_bytes: size,
+        modified_at: mtime_secs,
+        rule_id: info.id,
+        category: info.category,
+        risk,
+        owner,
+        reason: info.reason,
+        ai_explanation: Option<str>.None,
+        ai_confidence: Option<f32>.None,
+        reveal_in_finder: true,
+        large: is_large,
+        selectable,
+    })
+    let _kind_label = kind_label(kind)
+    emit_path(prog, mut work, "Scanning".clone(), display)
+}
+
+fn scan_children_kind(
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    cancel: std.sync.Atomic<u64>,
+    mut work: ScanWork,
+    root: str,
+    kind: StorageKind,
+) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    for e in list_dir(root.clone()).view_of() {
+        if work_cancelled(cancel) { return }
+        if e.kind is std.sys.FileKind.Symlink { continue }
+        push_item(prog, cancel, mut work, join_path(root.clone(), e.name.clone()), kind, false)
+    }
+}
+
+fn scan_single(
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    cancel: std.sync.Atomic<u64>,
+    mut work: ScanWork,
+    path: str,
+    kind: StorageKind,
+) needs { std.sys.Fs, Platform } {
+    match lstat_opt(path.clone()) {
+        .Some(st) => if st.kind is std.sys.FileKind.Symlink { return }
+        .None => return
+    }
+    push_item(prog, cancel, mut work, path, kind, false)
+}
+
+fn scan_cache_children(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "App caches".clone())
+    let root = join_path(work.home.clone(), "Library/Caches".clone())
+    for e in list_dir(root.clone()).view_of() {
+        if work_cancelled(cancel) { return }
+        if e.kind is std.sys.FileKind.Symlink { continue }
+        let name = e.name.clone()
+        let kind: StorageKind = if name == "Homebrew" { .Homebrew }
+            else if name == "Yarn" { .Yarn }
+            else if name.starts_with("com.apple.") { .AppleCache }
+            else { .ThirdPartyCache }
+        push_item(prog, cancel, mut work, join_path(root.clone(), name), kind, false)
+    }
+}
+
+fn scan_logs_children(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "Logs".clone())
+    let root = join_path(work.home.clone(), "Library/Logs".clone())
+    scan_children_kind(prog, cancel, mut work, root, .UserLog)
+}
+
+fn scan_developer(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "Developer files".clone())
+    let dev = join_path(work.home.clone(), "Library/Developer".clone())
+    scan_children_kind(prog, cancel, mut work, join_path(dev.clone(), "Xcode/DerivedData".clone()), .XcodeDerived)
+    scan_single(prog, cancel, mut work, join_path(dev.clone(), "Xcode/ModuleCache.noindex".clone()), .XcodeDerived)
+    scan_children_kind(prog, cancel, mut work, join_path(dev.clone(), "CoreSimulator/Caches".clone()), .SimulatorCaches)
+    scan_children_kind(prog, cancel, mut work, join_path(dev.clone(), "Xcode/UserData/Previews/Simulator Devices".clone()), .SimulatorCaches)
+    scan_children_kind(prog, cancel, mut work, join_path(dev.clone(), "Xcode/Archives".clone()), .XcodeArchives)
+    for support in [
+        "Xcode/iOS DeviceSupport", "Xcode/watchOS DeviceSupport", "Xcode/tvOS DeviceSupport", "Xcode/visionOS DeviceSupport",
+    ] {
+        scan_children_kind(prog, cancel, mut work, join_path(dev.clone(), support.clone()), .XcodeDeviceSupport)
+    }
+    scan_children_kind(prog, cancel, mut work, join_path(dev, "CoreSimulator/Devices".clone()), .SimulatorDevices)
+}
+
+fn scan_ios_backups(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "iPhone backups".clone())
+    let root = join_path(work.home.clone(), "Library/Application Support/MobileSync/Backup".clone())
+    scan_children_kind(prog, cancel, mut work, root, .IosBackup)
+}
+
+fn scan_dot_caches(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "Tool caches".clone())
+    let root = join_path(work.home.clone(), ".cache".clone())
+    for e in list_dir(root.clone()).view_of() {
+        if work_cancelled(cancel) { return }
+        if e.kind is std.sys.FileKind.Symlink { continue }
+        let name = e.name.clone()
+        let kind: StorageKind = if name == "huggingface" || name == "whisper" || name == "torch"
+            || name == "lm-studio" || name == "ollama" { .ModelCache } else { .DotCache }
+        push_item(prog, cancel, mut work, join_path(root.clone(), name), kind, false)
+    }
+}
+
+fn scan_npm(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "npm cache".clone())
+    scan_single(prog, cancel, mut work, join_path(work.home.clone(), ".npm/_cacache".clone()), .Npm)
+}
+
+fn scan_dev_caches(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "Developer caches".clone())
+    let pnpm_store = if std.os.target() is .MacOs {
+        join_path(work.home.clone(), "Library/pnpm/store".clone())
+    } else {
+        join_path(work.home.clone(), ".local/share/pnpm/store".clone())
+    }
+    for root in [
+        join_path(work.home.clone(), ".cargo/registry/cache".clone()),
+        join_path(work.home.clone(), ".cargo/registry/src".clone()),
+        join_path(work.home.clone(), ".cargo/git/checkouts".clone()),
+        pnpm_store,
+        join_path(work.home.clone(), "go/pkg/mod/cache/download".clone()),
+    ] {
+        scan_children_kind(prog, cancel, mut work, root, .DevCache)
+    }
+    scan_children_kind(prog, cancel, mut work, join_path(work.home.clone(), ".gradle/caches".clone()), .BuildCache)
+    for path in [
+        join_path(work.home.clone(), ".bun/install/cache".clone()),
+        join_path(work.home.clone(), ".rustup/downloads".clone()),
+        join_path(work.home.clone(), ".rustup/tmp".clone()),
+    ] {
+        scan_single(prog, cancel, mut work, path, .DevCache)
+    }
+    scan_single(prog, cancel, mut work, join_path(work.home.clone(), ".m2/repository".clone()), .BuildCache)
+}
+
+fn scan_log_entries(
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    cancel: std.sync.Atomic<u64>,
+    mut work: ScanWork,
+    root: str,
+    descend: bool,
+) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    if !work_folder_allowed(mut work, root.clone()) { return }
+    for e in list_dir(root.clone()).view_of() {
+        if work_cancelled(cancel) { return }
+        if e.kind is std.sys.FileKind.Symlink { continue }
+        let path = join_path(root.clone(), e.name.clone())
+        if is_protected(path.clone(), work.home.clone(), work.tmpdir.clone()) { continue }
+        if e.kind is std.sys.FileKind.File {
+            if is_log_name(e.name.clone()) {
+                push_item(prog, cancel, mut work, path, .UserLog, false)
+            }
+        } else if e.kind is std.sys.FileKind.Dir {
+            if e.name == "logs" {
+                push_item(prog, cancel, mut work, path, .UserLog, false)
+            } else if descend {
+                scan_log_entries(prog, cancel, mut work, path, false)
+            }
+        }
+    }
+}
+
+fn scan_local_state(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "App logs".clone())
+    let state = join_path(work.home.clone(), ".local/state".clone())
+    scan_log_entries(prog, cancel, mut work, state, true)
+    let share = join_path(work.home.clone(), ".local/share".clone())
+    scan_log_entries(prog, cancel, mut work, share, true)
+}
+
+fn scan_package_caches(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "Package caches".clone())
+    for root in ["/var/cache/pacman/pkg".clone(), "/var/cache/apt/archives".clone()] {
+        if work_cancelled(cancel) { return }
+        if !work_folder_allowed(mut work, root.clone()) { continue }
+        for e in list_dir(root.clone()).view_of() {
+            if work_cancelled(cancel) { return }
+            if e.kind is std.sys.FileKind.Symlink { continue }
+            if !(e.kind is std.sys.FileKind.File) { continue }
+            push_item(prog, cancel, mut work, join_path(root.clone(), e.name.clone()), .PackageCache, false)
+        }
+    }
+}
+
+fn scan_temp_entries(
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    cancel: std.sync.Atomic<u64>,
+    mut work: ScanWork,
+    root: str,
+) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    for e in list_dir(root.clone()).view_of() {
+        if work_cancelled(cancel) { return }
+        if e.kind is std.sys.FileKind.Symlink { continue }
+        let path = join_path(root.clone(), e.name.clone())
+        if work.enforce_owner && Platform.ks_temp_owned(std.bytes.of_str(path.clone())) != 1i32 { continue }
+        push_item(prog, cancel, mut work, path, .Temp, false)
+    }
+}
+
+fn scan_temp(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "Temporary files".clone())
+    scan_temp_entries(prog, cancel, mut work, work.tmpdir.clone())
+}
+
+fn scan_var_tmp(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "System temporary files".clone())
+    scan_temp_entries(prog, cancel, mut work, "/var/tmp".clone())
+}
+
+struct WalkNode { path: str, depth: u64 }
+
+fn walk_large_files(
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    cancel: std.sync.Atomic<u64>,
+    mut work: ScanWork,
+    root: str,
+    mut budget: u64,
+) -> (bool, u64) needs { std.sys.Fs, Platform } {
+    let stack: Vec<WalkNode> = []
+    stack.push(WalkNode { path: root.clone(), depth: 0u64 })
+    let hit = false
+    let skipped: u64 = 0u64
+    while stack.len() > 0u64 && budget > 0u64 {
+        if work_cancelled(cancel) { return (false, skipped) }
+        let node = stack.pop() catch { std.NotFound { .. } => break }
+        let entries = list_dir(node.path.clone())
+        let ei = 0u64
+        while ei < entries.len() {
+            if work_cancelled(cancel) { return (false, skipped) }
+            if budget == 0u64 {
+                hit = true
+                skipped += entries.len() - ei
+                break
+            }
+            let e = entries[ei].clone()
+            ei += 1u64
+            budget -= 1u64
+            if e.kind is std.sys.FileKind.Symlink { continue }
+            let path = join_path(node.path.clone(), e.name.clone())
+            if e.kind is std.sys.FileKind.Dir {
+                stack.push(WalkNode { path, depth: node.depth + 1u64 })
+            } else if e.kind is std.sys.FileKind.File {
+                match lstat_opt(path.clone()) {
+                    .Some(st) => if st.len >= LARGE_ITEM_BYTES {
+                        push_item(prog, cancel, mut work, path, .LargeFile, true)
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+    if budget == 0u64 && stack.len() > 0u64 { hit = true; skipped += stack.len() }
+    (hit, skipped)
+}
+
+fn walk_project_tree(
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    cancel: std.sync.Atomic<u64>,
+    mut work: ScanWork,
+    root: str,
+    mut budget: u64,
+) -> (bool, u64) needs { std.sys.Fs, Platform } {
+    let stack: Vec<WalkNode> = []
+    stack.push(WalkNode { path: root.clone(), depth: 0u64 })
+    let hit = false
+    let skipped: u64 = 0u64
+    while stack.len() > 0u64 && budget > 0u64 {
+        if work_cancelled(cancel) { return (false, skipped) }
+        let node = stack.pop() catch { std.NotFound { .. } => break }
+        let entries = list_dir(node.path.clone())
+        let ei = 0u64
+        while ei < entries.len() {
+            if work_cancelled(cancel) { return (false, skipped) }
+            if budget == 0u64 {
+                hit = true
+                skipped += entries.len() - ei
+                break
+            }
+            let e = entries[ei].clone()
+            ei += 1u64
+            budget -= 1u64
+            if e.kind is std.sys.FileKind.Symlink { continue }
+            let path = join_path(node.path.clone(), e.name.clone())
+            if e.kind is std.sys.FileKind.Dir {
+                let name = e.name.clone()
+                if name == ".git" || name == ".hg" || name == ".svn" || name == "DerivedData" { continue }
+                if artifact_owner(path.clone()) is .Some(_) {
+                    push_item(prog, cancel, mut work, path, .ProjectArtifact, false)
+                    continue
+                }
+                if name.starts_with(".") || name == "node_modules" || name == "target" || name == "Pods"
+                    || name == ".build" || name == ".next" { continue }
+                if node.depth < PROJECT_DEPTH_MAX {
+                    stack.push(WalkNode { path, depth: node.depth + 1u64 })
+                }
+            } else if e.kind is std.sys.FileKind.File {
+                match lstat_opt(path.clone()) {
+                    .Some(st) => if st.len >= LARGE_ITEM_BYTES {
+                        push_item(prog, cancel, mut work, path, .LargeFile, true)
+                    }
+                    .None => {}
+                }
+            }
+        }
+    }
+    if budget == 0u64 && stack.len() > 0u64 { hit = true; skipped += stack.len() }
+    (hit, skipped)
+}
+
+const HOME_LARGE_SKIP: [str; 18] = [
+    "Library", "Applications", ".Trash", ".npm", ".cache", ".cargo", ".rustup",
+    ".gradle", ".m2", ".bun", "go", "Downloads", ".config", ".gnupg", ".local",
+    ".mozilla", ".ssh", "snap",
+]
+
+fn scan_home_tree(
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    cancel: std.sync.Atomic<u64>,
+    mut work: ScanWork,
+) -> (bool, u64) needs { std.sys.Fs, Platform } {
+    emit_phase(prog, mut work, "Large items".clone())
+    let entries = list_dir(work.home.clone())
+    let budget = 5000u64
+    let hit = false
+    let skipped: u64 = 0u64
+    for e in entries.view_of() {
+        if work_cancelled(cancel) { return (hit, skipped) }
+        if e.kind is std.sys.FileKind.Symlink { continue }
+        let name = e.name.clone()
+        if name.starts_with(".") { continue }
+        let skip: bool = false
+        for s in HOME_LARGE_SKIP {
+            if name == s.clone() { skip = true }
+        }
+        if skip { continue }
+        let path = join_path(work.home.clone(), name.clone())
+        if is_protected(path.clone(), work.home.clone(), work.tmpdir.clone()) { continue }
+        if e.kind is std.sys.FileKind.File {
+            match lstat_opt(path.clone()) {
+                .Some(st) => if st.len >= LARGE_ITEM_BYTES {
+                    push_item(prog, cancel, mut work, path, .LargeFile, true)
+                }
+                .None => {}
+            }
+        } else if e.kind is std.sys.FileKind.Dir {
+            let (sub_hit, sub_skipped) = walk_project_tree(prog, cancel, mut work, path, mut budget)
+            if sub_hit { hit = true }
+            skipped += sub_skipped
+        }
+    }
+    (hit, skipped)
+}
+
+fn scan_downloads(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) -> (bool, u64) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return (false, 0u64) }
+    emit_phase(prog, mut work, "Downloads".clone())
+    let downloads = join_path(work.home.clone(), "Downloads".clone())
+    if !work_folder_allowed(mut work, downloads.clone()) { return (false, 0u64) }
+    for e in list_dir(downloads.clone()).view_of() {
+        if work_cancelled(cancel) { return (false, 0u64) }
+        if e.kind is std.sys.FileKind.Symlink { continue }
+        if !(e.kind is std.sys.FileKind.File) { continue }
+        let path = join_path(downloads.clone(), e.name.clone())
+        if is_installer_name(path.clone()) {
+            push_item(prog, cancel, mut work, path, .Installer, false)
+        }
+    }
+    let large_budget = 3000u64
+    walk_large_files(prog, cancel, mut work, downloads, mut large_budget)
+}
+
+fn partial_scan_warning(downloads: bool, skipped: u64) -> str {
+    let prefix = if downloads {
+        "Downloads was only partially scanned because it has too many items"
+    } else {
+        "Some home folders were only partially scanned because they have too many items"
+    }
+    if skipped == 0u64 { return "${prefix}.".clone() }
+    let noun = if skipped == 1u64 { "entry" } else { "entries" }
+    let verb = if skipped == 1u64 { "was" } else { "were" }
+    "${prefix}; ${skipped} ${noun} ${verb} skipped."
+}
+
+fn scan_protected(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "Personal files".clone())
+    for rel in private_paths_for_platform() {
+        if work_cancelled(cancel) { return }
+        if rel == ".local/share/Trash" { continue }
+        let path = join_path(work.home.clone(), rel.clone())
+        if work_folder_allowed(mut work, path.clone()) {
+            push_item(prog, cancel, mut work, path, .ProtectedArea, false)
+        }
+    }
+}
+
+fn scan_apps(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, cancel: std.sync.Atomic<u64>, mut work: ScanWork, include_system: bool) needs { std.sys.Fs, Platform } {
+    if work_cancelled(cancel) { return }
+    emit_phase(prog, mut work, "Applications".clone())
+    let roots: Vec<str> = []
+    roots.push(join_path(work.home.clone(), "Applications".clone()))
+    if include_system { roots.push("/Applications".clone()) }
+    for root in roots.view_of() {
+        for e in list_dir(root.clone()).view_of() {
+            if work_cancelled(cancel) { return }
+            if e.kind is std.sys.FileKind.Symlink { continue }
+            if std.text.lower(extension_of(e.name.clone())) == "app" {
+                push_item(prog, cancel, mut work, join_path(root.clone(), e.name.clone()), .InstalledApp, false)
+            }
+        }
+    }
+}
+
+fn sort_group(items: Vec<StorageItem>) -> Vec<StorageItem> {
+    let out = items.clone()
+    out.sort_by(|a: StorageItem, b: StorageItem| -> std.Ordering {
+        if a.size_bytes > b.size_bytes { return std.Ordering.Less }
+        if a.size_bytes < b.size_bytes { return std.Ordering.Greater }
+        a.path.cmp(b.path)
+    })
+    out
+}
+
+fn sort_legacy(items: Vec<StorageItem>) -> Vec<StorageItem> {
+    let out = items.clone()
+    out.sort_by(|a: StorageItem, b: StorageItem| -> std.Ordering {
+        let ra: u8 = match a.risk { .Safe => 0u8, .Review => 1u8, .Protected => 2u8 }
+        let rb: u8 = match b.risk { .Safe => 0u8, .Review => 1u8, .Protected => 2u8 }
+        if ra < rb { return std.Ordering.Less }
+        if ra > rb { return std.Ordering.Greater }
+        if a.size_bytes > b.size_bytes { return std.Ordering.Less }
+        if a.size_bytes < b.size_bytes { return std.Ordering.Greater }
+        a.path.cmp(b.path)
+    })
+    out
+}
+
+fn sum_selectable(items: Vec<StorageItem>) -> u64 {
+    let total: u64 = 0u64
+    for it in items.view_of() {
+        if it.selectable { total = total.saturating_add(it.size_bytes) }
+    }
+    total
+}
+
+fn sum_all(items: Vec<StorageItem>) -> u64 {
+    let total: u64 = 0u64
+    for it in items.view_of() {
+        total = total.saturating_add(it.size_bytes)
+    }
+    total
+}
+
+fn finalize_scan(
+    items: Vec<StorageItem>,
+    scan_id: str,
+    scanned_at: u64,
+    duration_ms: u64,
+    disk_total: u64,
+    disk_free: u64,
+    fda: bool,
+    ai: AiStatus,
+    volume_name: str,
+    warnings: Vec<str>,
+    snapshots: Vec<SnapshotInfo>,
+) -> StorageScan {
+    let safe_items: Vec<StorageItem> = []
+    let review_items: Vec<StorageItem> = []
+    let protected_items: Vec<StorageItem> = []
+    let large_items: Vec<StorageItem> = []
+    for it in items.view_of() {
+        if it.large {
+            large_items.push(it.clone())
+        } else if it.risk is .Safe {
+            safe_items.push(it.clone())
+        } else if it.risk is .Review {
+            review_items.push(it.clone())
+        } else {
+            protected_items.push(it.clone())
+        }
+    }
+    let safe_sorted = sort_group(safe_items)
+    let review_sorted = sort_group(review_items)
+    let protected_sorted = sort_group(protected_items)
+    let large_sorted = sort_group(large_items)
+    let safe_bytes = sum_selectable(safe_sorted.clone())
+    let review_bytes = sum_selectable(review_sorted.clone())
+    let protected_bytes = sum_all(protected_sorted.clone())
+    let large_bytes = sum_all(large_sorted.clone())
+    let legacy = sort_legacy(items.clone())
+    StorageScan {
+        scan_id: scan_id.clone(),
+        scanned_at,
+        duration_ms,
+        disk_total,
+        disk_free,
+        fda,
+        ai: ai.clone(),
+        volume_name: volume_name.clone(),
+        items: legacy,
+        safe_items: safe_sorted,
+        review_items: review_sorted,
+        protected_items: protected_sorted,
+        large_items: large_sorted,
+        safe_bytes,
+        review_bytes,
+        protected_bytes,
+        large_bytes,
+        warnings: warnings.clone(),
+        snapshots: snapshots.clone(),
+    }
+}
+
+fn finish_work(cancel: std.sync.Atomic<u64>, mut work: ScanWork, started_ns: u64) -> StorageScan needs { Platform } {
+    if work_cancelled(cancel) {
+        work.items.clear()
+        let present = vec_has(work.warnings.clone(), "Scan cancelled.".clone())
+        if !present { work.warnings.push("Scan cancelled.".clone()) }
+    }
+    let elapsed_ns = std.perf.now_ns().saturating_sub(started_ns)
+    let duration_ms = elapsed_ns / 1000000u64
+    let disk_total = Platform.ks_disk_total()
+    let disk_free = Platform.ks_disk_free()
+    finalize_scan(
+        work.items.clone(),
+        work.scan_id.clone(),
+        work.now,
+        duration_ms,
+        disk_total,
+        disk_free,
+        work.fda,
+        rules_only_ai(Option<str>.None),
+        "Disk".clone(),
+        work.warnings.clone(),
+        [],
+    )
+}
+
+fn run_scan(
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    cancel: std.sync.Atomic<u64>,
+    mut work: ScanWork,
+    include_system: bool,
+) -> StorageScan needs { std.sys.Fs, Platform } {
+    let started_ns = std.perf.now_ns()
+    if work_cancelled(cancel) {
+        work.warnings.push("Scan cancelled.".clone())
+        return finish_work(cancel, mut work, started_ns)
+    }
+    emit_phase(prog, mut work, "Reading disk".clone())
+    let has_fda = work_full_disk_access(mut work)
+    if std.os.target() is .MacOs {
+        scan_cache_children(prog, cancel, mut work)
+        scan_logs_children(prog, cancel, mut work)
+        scan_developer(prog, cancel, mut work)
+        scan_ios_backups(prog, cancel, mut work)
+    }
+    scan_dot_caches(prog, cancel, mut work)
+    scan_npm(prog, cancel, mut work)
+    scan_dev_caches(prog, cancel, mut work)
+    if std.os.target() is .Linux {
+        scan_local_state(prog, cancel, mut work)
+        if include_system {
+            scan_package_caches(prog, cancel, mut work)
+            scan_var_tmp(prog, cancel, mut work)
+        }
+    }
+    scan_temp(prog, cancel, mut work)
+    let (downloads_hit, downloads_skipped) = scan_downloads(prog, cancel, mut work)
+    let (home_tree_hit, home_tree_skipped) = scan_home_tree(prog, cancel, mut work)
+    scan_protected(prog, cancel, mut work)
+    scan_apps(prog, cancel, mut work, include_system)
+    if !has_fda {
+        work.warnings.push("Full Disk Access is off. Some folders were skipped. Enable it in System Settings > Privacy & Security > Full Disk Access.".clone())
+    }
+    if work.skipped_denied > 0u64 {
+        if std.os.target() is .MacOs {
+            work.warnings.push("${work.skipped_denied} folders with denied access were skipped. Recheck access after changing System Settings.".clone())
+        } else {
+            work.warnings.push("${work.skipped_denied} folders could not be read and were skipped; check their file permissions.".clone())
+        }
+    }
+    if work.permission_denied > 0u64 {
+        work.warnings.push("${work.permission_denied} files or folders could not be read and were skipped.".clone())
+    }
+    if Platform.ks_dir_exhausted() != 0i32 {
+        work.warnings.push("Some large folders were measured partially to keep the scan fast.".clone())
+    }
+    if downloads_hit {
+        work.warnings.push(partial_scan_warning(true, downloads_skipped))
+    }
+    if home_tree_hit {
+        work.warnings.push(partial_scan_warning(false, home_tree_skipped))
+    }
+    finish_work(cancel, mut work, started_ns)
+}
+
+priv fn new_scan_id() -> str {
+    let ns = std.perf.now_ns()
+    "scan-${ns}"
+}
+
+/// Scans a home directory without production permission probes so tests can run
+/// on a fixture. Returns the full scan result with grouped plan data.
+priv fn scan_roots(home: str, tmpdir: str, now: u64, include_system: bool) -> StorageScan needs { std.sys.Fs, Platform } {
+    let cancel = std.sync.Atomic.new<u64>(0u64)
+    let prog = std.sync.Shared.new_mutex<ScanProgress>(empty_scan_progress())
+    let scan_id = new_scan_id()
+    let work = ScanWork {
+        scan_id: scan_id.clone(),
+        home: home.clone(),
+        tmpdir: tmpdir.clone(),
+        now,
+        items: [],
+        seen: [],
+        warnings: [],
+        scanned_items: 0u64,
+        scanned_bytes: 0u64,
+        safe_bytes: 0u64,
+        review_bytes: 0u64,
+        permission_denied: 0u64,
+        skipped_denied: 0u64,
+        fda: false,
+        last_emit_ns: 0u64,
+        access: AccessMemory {},
+        native_probe: false,
+        enforce_owner: false,
+    }
+    let scan = run_scan(prog, cancel, mut work, include_system)
+    std.sync.Shared.release_mutex(move prog)
+    scan
+}
+
+/// Production-capable scan core. Callers own progress/cancel/access memory so the
+/// worker can publish progress and persist permission outcomes.
+pub fn scan_with_access(
+    scan_id: str,
+    home: str,
+    tmpdir: str,
+    now: u64,
+    include_system: bool,
+    native_probe: bool,
+    enforce_owner: bool,
+    cancel: std.sync.Atomic<u64>,
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    access: AccessMemory,
+) -> (StorageScan, AccessMemory) needs { std.sys.Fs, Platform } {
+    Platform.ks_dir_reset(200000u64)
+    Platform.ks_dir_set_time_budget(1500u64)
+    let work = ScanWork {
+        scan_id: scan_id.clone(),
+        home: home.clone(),
+        tmpdir: tmpdir.clone(),
+        now,
+        items: [],
+        seen: [],
+        warnings: [],
+        scanned_items: 0u64,
+        scanned_bytes: 0u64,
+        safe_bytes: 0u64,
+        review_bytes: 0u64,
+        permission_denied: 0u64,
+        skipped_denied: 0u64,
+        fda: false,
+        last_emit_ns: 0u64,
+        access: access.clone(),
+        native_probe,
+        enforce_owner,
+    }
+    let scan = run_scan(prog, cancel, mut work, include_system)
+    let next_access = work.access.clone()
+    (scan, next_access)
+}
+
+fn has_symlink_from(anchor: str, path: str) -> bool needs { std.sys.Fs } {
+    let anchor_n = match normalize_posix(anchor) {
+        .Some(p) => p
+        .None => return true
+    }
+    let cur = ""
+    let started = false
+    for part in path.split("/") {
+        if part == "" { continue }
+        cur.push("/")
+        cur.push(part.clone())
+        if !started {
+            if cur == anchor_n { started = true } else { continue }
+        }
+        match lstat_opt(cur.clone()) {
+            .Some(st) => if st.kind is std.sys.FileKind.Symlink { return true }
+            .None => return true
+        }
+    }
+    !started
+}
+
+fn mac_allowed_roots(home: str, tmpdir: str) -> Vec<str> {
+    [
+        join_path(home.clone(), "Library/Caches".clone()),
+        join_path(home.clone(), "Library/Logs".clone()),
+        join_path(home.clone(), "Library/Developer".clone()),
+        join_path(home.clone(), "Library/Application Support/MobileSync/Backup".clone()),
+        join_path(home.clone(), "Library/pnpm/store".clone()),
+        join_path(home.clone(), ".cache".clone()),
+        join_path(home.clone(), ".cargo/registry/cache".clone()),
+        join_path(home.clone(), ".cargo/registry/src".clone()),
+        join_path(home.clone(), ".cargo/git/checkouts".clone()),
+        join_path(home.clone(), ".gradle/caches".clone()),
+        join_path(home.clone(), "go/pkg/mod/cache/download".clone()),
+        tmpdir.clone(),
+        join_path(home.clone(), "Downloads".clone()),
+        "/Applications".clone(),
+        join_path(home, "Applications".clone()),
+    ]
+}
+
+fn linux_allowed_roots(home: str, tmpdir: str) -> Vec<str> {
+    [
+        join_path(home.clone(), ".cache".clone()),
+        join_path(home.clone(), ".cargo/registry/cache".clone()),
+        join_path(home.clone(), ".cargo/registry/src".clone()),
+        join_path(home.clone(), ".cargo/git/checkouts".clone()),
+        join_path(home.clone(), ".gradle/caches".clone()),
+        join_path(home.clone(), ".local/share/pnpm/store".clone()),
+        join_path(home.clone(), ".local/state".clone()),
+        join_path(home.clone(), ".local/share".clone()),
+        join_path(home.clone(), "go/pkg/mod/cache/download".clone()),
+        tmpdir.clone(),
+        "/var/tmp".clone(),
+        "/var/cache/pacman/pkg".clone(),
+        "/var/cache/apt/archives".clone(),
+        join_path(home, "Downloads".clone()),
+    ]
+}
+
+fn allowed_roots(home: str, tmpdir: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for root in mac_allowed_roots(home.clone(), tmpdir.clone()).view_of() {
+        out.push(root.clone())
+    }
+    for root in linux_allowed_roots(home.clone(), tmpdir.clone()).view_of() {
+        let exists = false
+        for existing in out.view_of() {
+            if existing == root.clone() { exists = true }
+        }
+        if !exists { out.push(root.clone()) }
+    }
+    out
+}
+
+fn exact_targets(home: str) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(join_path(home.clone(), ".npm/_cacache".clone()))
+    out.push(join_path(home.clone(), ".bun/install/cache".clone()))
+    out.push(join_path(home.clone(), ".rustup/downloads".clone()))
+    out.push(join_path(home.clone(), ".rustup/tmp".clone()))
+    out.push(join_path(home.clone(), ".m2/repository".clone()))
+    out
+}
+
+fn has_hidden_parent_under(path: str, home: str) -> bool {
+    if !under(path.clone(), home.clone()) { return false }
+    let rel = path[home.len + 1u64..].clone()
+    let parts = rel.split("/")
+    let i = 0u64
+    while i + 1u64 < parts.len() {
+        if parts[i].starts_with(".") { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn is_artifact_leaf(path: str) -> bool {
+    let leaf = file_name_of(path)
+    leaf == "node_modules" || leaf == "target" || leaf == ".build" || leaf == "Pods" || leaf == ".next"
+}
+
+priv fn cleanable_path_shape(path: str, home: str, tmpdir: str) -> bool {
+    let norm = match normalize_posix(path) {
+        .Some(p) => p
+        .None => return false
+    }
+    if norm.len == 0u64 || norm.byte(0u64) != 47u8 { return false }
+    if has_control(norm.clone()) { return false }
+    if is_protected(norm.clone(), home.clone(), tmpdir.clone()) { return false }
+    let home_n = match normalize_posix(home) {
+        .Some(p) => p
+        .None => return false
+    }
+    let tmp_n = match normalize_posix(tmpdir) {
+        .Some(p) => p
+        .None => return false
+    }
+    if norm == home_n { return false }
+    let exact = vec_has(exact_targets(home_n.clone()), norm.clone())
+    let artifact = !exact && under(norm.clone(), home_n.clone()) && !has_hidden_parent_under(norm.clone(), home_n.clone()) && is_artifact_leaf(norm.clone())
+    if !exact && !artifact {
+        let roots = allowed_roots(home_n.clone(), tmp_n.clone())
+        let matched = false
+        let root_hit = ""
+        for root in roots.view_of() {
+            if norm == root.clone() || under(norm.clone(), root.clone()) {
+                matched = true
+                root_hit = root.clone()
+                break
+            }
+        }
+        if !matched { return false }
+        if norm == root_hit { return false }
+        let local_state = join_path(home_n.clone(), ".local/state".clone())
+        let local_share = join_path(home_n.clone(), ".local/share".clone())
+        if root_hit == local_state || root_hit == local_share {
+            let name = file_name_of(norm.clone())
+            if name != "logs" && !is_log_name(name) { return false }
+        }
+    }
+    true
+}
+
+fn validate_clean_path_msg(path: str, home: str, tmpdir: str) -> str needs { std.sys.Fs } {
+    let path_n = match normalize_posix(path.clone()) {
+        .Some(p) => p
+        .None => return "path escapes its root".clone()
+    }
+    let home_n = match normalize_posix(home.clone()) {
+        .Some(p) => p
+        .None => return "home escapes its root".clone()
+    }
+    if path_n.len == 0u64 || path_n.byte(0u64) != 47u8 {
+        return "path is not absolute".clone()
+    }
+    if has_control(path_n.clone()) {
+        return "path contains control characters".clone()
+    }
+    if is_protected(path_n.clone(), home.clone(), tmpdir.clone()) {
+        return "path is protected".clone()
+    }
+    let tmp_n = match normalize_posix(tmpdir.clone()) {
+        .Some(p) => p
+        .None => return "path escapes its root".clone()
+    }
+    let exact = vec_has(exact_targets(home_n.clone()), path_n.clone())
+    let shape_artifact = !exact && under(path_n.clone(), home_n.clone())
+        && path_n != home_n
+        && !has_hidden_parent_under(path_n.clone(), home_n.clone())
+        && is_artifact_leaf(path_n.clone())
+    let artifact = shape_artifact
+    if artifact && artifact_owner(path_n.clone()) is .None {
+        artifact = false
+    }
+    let root = if exact || artifact {
+        home_n.clone()
+    } else {
+        let roots = allowed_roots(home_n.clone(), tmp_n.clone())
+        let found = false
+        let hit = ""
+        for candidate in roots.view_of() {
+            if path_n == candidate.clone() || under(path_n.clone(), candidate.clone()) {
+                found = true
+                hit = candidate.clone()
+                break
+            }
+        }
+        if !found { return "path is outside the allowed folders".clone() }
+        if path_n == hit { return "refusing to remove an allowed root".clone() }
+        hit
+    }
+    if !exact && !artifact {
+        let local_state = join_path(home_n.clone(), ".local/state".clone())
+        let local_share = join_path(home_n.clone(), ".local/share".clone())
+        if root == local_state || root == local_share {
+            let name = file_name_of(path_n.clone())
+            if name != "logs" && !is_log_name(name) {
+                return "path is app data, not a log".clone()
+            }
+        }
+    }
+    let st = match lstat_opt(path_n.clone()) {
+        .Some(s) => s
+        .None => return "couldn't read ${path_n}".clone()
+    }
+    if st.kind is std.sys.FileKind.Symlink {
+        return "path is a symbolic link".clone()
+    }
+    if artifact && !(st.kind is std.sys.FileKind.Dir) {
+        return "project artifact is not a directory".clone()
+    }
+    if !under(path_n.clone(), root.clone()) {
+        return "path is outside the allowed folders".clone()
+    }
+    let anchor = if path_n == home_n || under(path_n.clone(), home_n.clone()) {
+        home_n.clone()
+    } else if path_n == tmp_n || under(path_n.clone(), tmp_n.clone()) {
+        tmp_n.clone()
+    } else if root.starts_with("/var/") || root == "/var" {
+        "/var".clone()
+    } else if root == "/Applications" || root.starts_with("/Applications/") {
+        "/Applications".clone()
+    } else {
+        root.clone()
+    }
+    if has_symlink_from(anchor, root.clone()) {
+        return "path contains a symbolic link".clone()
+    }
+    let rel = path_n[root.len + 1u64..].clone()
+    let cur = root.clone()
+    for part in rel.split("/") {
+        if part == "" { continue }
+        cur = join_path(cur, part.clone())
+        match lstat_opt(cur.clone()) {
+            .Some(cs) => if cs.kind is std.sys.FileKind.Symlink {
+                return "path contains a symbolic link".clone()
+            }
+            .None => return "couldn't read ${cur}".clone()
+        }
+    }
+    "".clone()
+}
+
+priv fn validate_clean_path(path: str, home: str, tmpdir: str) -> bool needs { std.sys.Fs } {
+    validate_clean_path_msg(path, home, tmpdir) == ""
+}
+
+priv fn unique_dest(trash_dir: str, name: str) -> str needs { std.sys.Fs } {
+    let first = join_path(trash_dir.clone(), name.clone())
+    if stat_opt(first.clone()) is .None { return first }
+    let i: u64 = 2u64
+    while i < 1000u64 {
+        let candidate = join_path(trash_dir.clone(), "${name} ${i}")
+        if stat_opt(candidate.clone()) is .None { return candidate }
+        i += 1u64
+    }
+    join_path(trash_dir, "${name} 999")
+}
+
+priv fn rescan_after_cleanup(scan: StorageScan, kept: Vec<StorageItem>) -> StorageScan {
+    finalize_scan(
+        kept,
+        scan.scan_id.clone(),
+        scan.scanned_at,
+        scan.duration_ms,
+        scan.disk_total,
+        scan.disk_free,
+        scan.fda,
+        scan.ai.clone(),
+        scan.volume_name.clone(),
+        scan.warnings.clone(),
+        scan.snapshots.clone(),
+    )
+}
+
+/// Moves selected items into `trash_dir` (testable local path).
+priv fn clean_selected_into(scan: StorageScan, selected: Vec<str>, home: str, tmpdir: str, trash_dir: str) -> (CleanupOutcome, StorageScan) needs { std.sys.Fs } {
+    let kept: Vec<StorageItem> = []
+    let moved: u64 = 0u64
+    let moved_bytes: u64 = 0u64
+    let failed: u64 = 0u64
+    for it in scan.items.view_of() {
+        let want = vec_has(selected.clone(), it.id.clone())
+        if !want || it.risk is .Protected || it.large {
+            kept.push(it.clone())
+            continue
+        }
+        if !validate_clean_path(it.path.clone(), home.clone(), tmpdir.clone()) {
+            failed += 1u64
+            kept.push(it.clone())
+            continue
+        }
+        let dest = unique_dest(trash_dir.clone(), file_name_of(it.path.clone()))
+        let ok = try { std.sys.Fs.rename(it.path.clone(), dest)?; true } catch { std.sys.IoError { .. } => false }
+        if ok {
+            moved += 1u64
+            moved_bytes += it.size_bytes
+        } else {
+            failed += 1u64
+            kept.push(it.clone())
+        }
+    }
+    let msg = if moved == 0u64 && failed == 0u64 {
+        "Nada selecionado para limpar.".clone()
+    } else if failed == 0u64 {
+        "${moved} itens movidos para a Lixeira · ${fmt_bytes(moved_bytes)}".clone()
+    } else {
+        "${moved} itens movidos · ${failed} falharam · ${fmt_bytes(moved_bytes)}".clone()
+    }
+    let outcome = CleanupOutcome { moved, moved_bytes, failed, audit_failed: false, message: msg }
+    let next = rescan_after_cleanup(scan, kept)
+    (outcome, next)
+}
+
+fn blocked_reason(raw: str, home: str, tmpdir: str) -> str {
+    let norm = match normalize_posix(raw) {
+        .Some(p) => p
+        .None => return "path escapes its root".clone()
+    }
+    if is_protected(norm, home, tmpdir) { return "path is protected".clone() }
+    "".clone()
+}
+
+fn audit_moved_item(scan_id: str, item: StorageItem, trash_path: str, at: u64, seq: u64, inode: u64, dev: u64) -> AuditEntry {
+    audit_moved_file(
+        scan_id, item.path.clone(), trash_path, item.size_bytes, at, seq, inode, dev,
+        item.rule_id.clone(), item.category.clone(), item.reason.clone(),
+    )
+}
+
+/// Production cleanup with a cleanup request. Validates every path again, moves
+/// eligible items to the platform Trash and records each outcome in the ledger.
+priv fn clean_system_request(
+    scan: StorageScan,
+    request: CleanupRequest,
+    home: str,
+    tmpdir: str,
+    now: u64,
+) -> (CleanupOutcome, StorageScan) needs { std.sys.Fs, std.sys.Env, Platform } {
+    let cancel = std.sync.Atomic.new<u64>(0u64)
+    clean_system_request_with_cancel(scan, request, home, tmpdir, now, cancel)
+}
+
+pub fn clean_system_request_with_cancel(
+    scan: StorageScan,
+    request: CleanupRequest,
+    home: str,
+    tmpdir: str,
+    now: u64,
+    cancel: std.sync.Atomic<u64>,
+) -> (CleanupOutcome, StorageScan) needs { std.sys.Fs, std.sys.Env, Platform } {
+    if request.scan_id != scan.scan_id {
+        return (
+            CleanupOutcome {
+                moved: 0u64,
+                moved_bytes: 0u64,
+                failed: 0u64,
+                audit_failed: false,
+                message: "".clone(),
+                warnings: [],
+                error: "This cleanup does not match the current scan. Run a new scan.".clone(),
+            },
+            scan.clone(),
+        )
+    }
+    let candidates: Vec<StorageItem> = []
+    let use_ids = request.item_ids.len() > 0u64
+    for it in scan.items.view_of() {
+        if it.large || (it.risk is .Protected) { continue }
+        if request.safe_only && !(it.risk is .Safe) { continue }
+        if !request.safe_only && it.risk is .Protected { continue }
+        if use_ids && !vec_has(request.item_ids.clone(), it.id.clone()) { continue }
+        candidates.push(it.clone())
+    }
+    if candidates.is_empty() {
+        return (
+            CleanupOutcome {
+                moved: 0u64,
+                moved_bytes: 0u64,
+                failed: 0u64,
+                audit_failed: false,
+                message: "".clone(),
+                warnings: ["No eligible items selected.".clone()],
+                error: "".clone(),
+            },
+            scan.clone(),
+        )
+    }
+    let warnings: Vec<str> = []
+    let trash_root = trash_dir(home.clone())
+    let before = list_trash(trash_root.clone(), [], now)
+    if !before.available {
+        warnings.push("In Trash could not be read before cleanup, so moved items may not be labeled.".clone())
+    }
+    let moved_ids: Vec<str> = []
+    let moved: u64 = 0u64
+    let moved_bytes: u64 = 0u64
+    let failed: u64 = 0u64
+    let left: u64 = 0u64
+    let audit_failed = false
+    let seq: u64 = 0u64
+    for it in candidates.view_of() {
+        seq = seq + 1u64
+        if work_cancelled(cancel) {
+            warnings.push("Cleanup cancelled; remaining items were left in place.".clone())
+            break
+        }
+        if it.large || !it.selectable || it.risk is .Protected {
+            let message = "Left in place: this item is not eligible for cleanup".clone()
+            let entry = audit_record(
+                scan.scan_id.clone(), it.path.clone(), "".clone(), it.size_bytes,
+                now, seq, "skipped".clone(), message.clone(),
+                it.rule_id.clone(), it.category.clone(), it.reason.clone(),
+            )
+            if !audit_append([entry]) { audit_failed = true }
+            failed += 1u64
+            left += 1u64
+            continue
+        }
+        let blocked = blocked_reason(it.path.clone(), home.clone(), tmpdir.clone())
+        let validation = if blocked != "" { blocked } else { validate_clean_path_msg(it.path.clone(), home.clone(), tmpdir.clone()) }
+        if validation != "" {
+            let message = "Left in place: ${validation}".clone()
+            let entry = audit_record(
+                scan.scan_id.clone(), it.path.clone(), "".clone(), it.size_bytes,
+                now, seq, "skipped".clone(), message.clone(),
+                it.rule_id.clone(), it.category.clone(), it.reason.clone(),
+            )
+            if !audit_append([entry]) { audit_failed = true }
+            failed += 1u64
+            left += 1u64
+            continue
+        }
+        if lstat_opt(it.path.clone()) is .None {
+            let message = "Left in place: the item no longer exists".clone()
+            let entry = audit_record(
+                scan.scan_id.clone(), it.path.clone(), "".clone(), it.size_bytes,
+                now, seq, "skipped".clone(), message.clone(),
+                it.rule_id.clone(), it.category.clone(), it.reason.clone(),
+            )
+            if !audit_append([entry]) { audit_failed = true }
+            failed += 1u64
+            left += 1u64
+            continue
+        }
+        let dest: [u8; 1024] = [0u8; 1024]
+        let n = Platform.ks_trash_path_out(std.bytes.of_str(it.path.clone()), mut dest)
+        if n >= 0i32 {
+            let trash_path = std.text.from_utf8_slice(dest[0..n.to_u64()]) catch { std.Malformed { .. } => "".clone() }
+            let inode = 0u64
+            let dev = 0u64
+            match lstat_opt(trash_path.clone()) {
+                .Some(st) => {
+                    inode = st.inode
+                    dev = st.dev
+                }
+                .None => {}
+            }
+            let entry = audit_moved_item(
+                scan.scan_id.clone(), it, trash_path, now, seq, inode, dev,
+            )
+            if !audit_append([entry]) { audit_failed = true }
+            moved_ids.push(it.id.clone())
+            moved += 1u64
+            moved_bytes = moved_bytes.saturating_add(it.size_bytes)
+        } else {
+            let message = "Could not move to the Trash.".clone()
+            let entry = audit_record(
+                scan.scan_id.clone(), it.path.clone(), "".clone(), it.size_bytes,
+                now, seq, "failed".clone(), message.clone(),
+                it.rule_id.clone(), it.category.clone(), it.reason.clone(),
+            )
+            if !audit_append([entry]) { audit_failed = true }
+            failed += 1u64
+        }
+    }
+    if audit_failed {
+        warnings.push("Audit log write failed.".clone())
+    }
+    if left > 0u64 {
+        warnings.push("${left} item(s) were left in place.".clone())
+    }
+    if moved > 0u64 {
+        warnings.push("Moved items stay in the Trash until you empty it.".clone())
+    }
+    let msg = if moved == 0u64 && failed == 0u64 {
+        "".clone()
+    } else if failed == 0u64 {
+        "Moved ${moved} item(s) to the Trash · ${fmt_bytes(moved_bytes)}".clone()
+    } else if moved == 0u64 {
+        "${failed} item(s) were left in place.".clone()
+    } else {
+        "Moved ${moved} item(s) · ${failed} left in place · ${fmt_bytes(moved_bytes)}".clone()
+    }
+    let outcome = CleanupOutcome {
+        moved,
+        moved_bytes,
+        failed,
+        audit_failed,
+        message: msg,
+        warnings,
+        error: "".clone(),
+    }
+    let next = without_moved(scan, moved_ids)
+    (outcome, next)
+}
+
+/// Production cleanup for the selected ids, using the current home/temp roots.
+pub fn selectable_items(items: Vec<StorageItem>) -> Vec<StorageItem> {
+    let out: Vec<StorageItem> = []
+    for item in items.view_of() {
+        if item.selectable { out.push(item.clone()) }
+    }
+    out
+}
+
+pub fn default_selection(items: Vec<StorageItem>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items.view_of() {
+        if item.selectable { out.push(item.id.clone()) }
+    }
+    out
+}
+
+pub fn selected_bytes(items: Vec<StorageItem>, selected_ids: Vec<str>) -> u64 {
+    let total: u64 = 0u64
+    for item in items.view_of() {
+        if item.selectable && vec_has(selected_ids.clone(), item.id.clone()) {
+            total = total.saturating_add(item.size_bytes)
+        }
+    }
+    total
+}
+
+pub fn prune_selection(items: Vec<StorageItem>, selected_ids: Vec<str>) -> Vec<str> {
+    let selectable = default_selection(items)
+    let out: Vec<str> = []
+    for id in selected_ids.view_of() {
+        if vec_has(selectable.clone(), id.clone()) { out.push(id.clone()) }
+    }
+    out
+}
+
+pub fn toggle_plan_selection(items: Vec<StorageItem>, selected_ids: Vec<str>, id: str) -> Vec<str> {
+    let next = prune_selection(items.clone(), selected_ids)
+    let selectable = false
+    for item in items.view_of() {
+        if item.selectable && item.id == id { selectable = true }
+    }
+    if !selectable { return next }
+    let removed = false
+    let out: Vec<str> = []
+    for existing in next.view_of() {
+        if existing == id { removed = true } else { out.push(existing.clone()) }
+    }
+    if !removed { out.push(id.clone()) }
+    out
+}
+
+fn without_group(items: Vec<StorageItem>, moved_ids: Vec<str>) -> Vec<StorageItem> {
+    let out: Vec<StorageItem> = []
+    for item in items.view_of() {
+        if !vec_has(moved_ids.clone(), item.id.clone()) { out.push(item.clone()) }
+    }
+    out
+}
+
+pub fn without_moved(scan: StorageScan, moved_ids: Vec<str>) -> StorageScan {
+    let safe_items = without_group(scan.safe_items.clone(), moved_ids.clone())
+    let review_items = without_group(scan.review_items.clone(), moved_ids.clone())
+    let protected_items = without_group(scan.protected_items.clone(), moved_ids.clone())
+    let large_items = without_group(scan.large_items.clone(), moved_ids.clone())
+    let safe_bytes = sum_selectable(safe_items.clone())
+    let review_bytes = sum_selectable(review_items.clone())
+    let protected_bytes = sum_all(protected_items.clone())
+    let large_bytes = sum_all(large_items.clone())
+    let all: Vec<StorageItem> = []
+    for it in safe_items.view_of() { all.push(it.clone()) }
+    for it in review_items.view_of() { all.push(it.clone()) }
+    for it in protected_items.view_of() { all.push(it.clone()) }
+    for it in large_items.view_of() { all.push(it.clone()) }
+    let legacy = sort_legacy(all)
+    let next = scan.clone()
+    next.items = legacy
+    next.safe_items = safe_items
+    next.review_items = review_items
+    next.protected_items = protected_items
+    next.large_items = large_items
+    next.safe_bytes = safe_bytes
+    next.review_bytes = review_bytes
+    next.protected_bytes = protected_bytes
+    next.large_bytes = large_bytes
+    next
+}
+
+pub fn cleanup_warnings(outcome: CleanupOutcome) -> Vec<str> {
+    let out: Vec<str> = []
+    for warning in outcome.warnings.view_of() {
+        if outcome.moved > 0u64 && warning == "Moved items stay in the Trash until you empty it." { continue }
+        out.push(warning.clone())
+    }
+    out
+}
+
+pub fn is_cancelled_scan(scan: StorageScan) -> bool {
+    vec_has(scan.warnings.clone(), "Scan cancelled.".clone())
+}
+
+pub fn apply_finished_scan(previous: Option<StorageScan>, next: StorageScan) -> Option<StorageScan> {
+    if is_cancelled_scan(next.clone()) { previous } else { Option<StorageScan>.Some(next.clone()) }
+}

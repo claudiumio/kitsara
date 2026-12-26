@@ -1,0 +1,111 @@
+namespace kitsara
+
+/// Read-only view of the user's Trash, matching entries against the cleanup ledger
+/// so items moved by Kitsara are marked. Kitsara never empties the Trash.
+pub struct TrashItem {
+    pub name: str,
+    pub path: str,
+    pub size_bytes: u64,
+    pub modified_at: u64,
+    pub kind: str,
+    pub moved_by_kitsara: bool,
+    pub audit_id: str,
+}
+
+pub struct TrashSummary {
+    pub items: Vec<TrashItem>,
+    pub total_bytes: u64,
+    pub partial: bool,
+    pub available: bool,
+    pub error: str,
+    pub read_at: u64,
+}
+
+pub fn trash_dir(home: str) -> str needs { std.sys.Env } {
+    if std.os.target() is .MacOs {
+        return join_path(home, ".Trash")
+    }
+    let data = std.os.env("XDG_DATA_HOME") catch { std.NotFound { .. } => "${home}/.local/share" }
+    let base = if data.starts_with("/") { data } else { "${home}/.local/share".clone() }
+    "${base}/Trash/files"
+}
+
+fn mtime_secs(st: std.sys.Stat) -> u64 {
+    if st.modified.ns > 0i64 { (st.modified.ns / 1000000000i64).to_u64() } else { 0u64 }
+}
+
+fn kind_name(kind: std.sys.FileKind) -> str {
+    match kind {
+        .Dir => "folder".clone()
+        .File => "file".clone()
+        .Symlink => "link".clone()
+        _ => "other".clone()
+    }
+}
+
+fn trash_item_size(path: str, st: std.sys.Stat) -> u64 needs { Platform } {
+    if st.kind is std.sys.FileKind.Dir {
+        Platform.ks_dir_size(std.bytes.of_str(path), 8000u64)
+    } else {
+        st.len
+    }
+}
+
+pub fn list_trash(root: str, known: Vec<AuditEntry>, read_at: u64) -> TrashSummary needs { std.sys.Fs, Platform } {
+    Platform.ks_dir_reset(40000u64)
+    Platform.ks_dir_set_time_budget(400u64)
+    let entries = std.sys.Fs.list(root.clone()) catch {
+        std.sys.IoError { kind } => {
+            let missing = kind is .NotFound
+            return TrashSummary {
+                items: [],
+                total_bytes: 0u64,
+                partial: false,
+                available: missing,
+                error: if missing { "" } else { "Could not read the Trash. Grant Full Disk Access to list it." },
+                read_at,
+            }
+        }
+    }
+    let items: Vec<TrashItem> = []
+    for e in entries.view_of() {
+        if e.name == "." || e.name == ".." { continue }
+        let path = join_path(root.clone(), e.name.clone())
+        let stat_opt: Option<std.sys.Stat> = try {
+            Option<std.sys.Stat>.Some(std.sys.Fs.lstat(path.clone())?)
+        } catch { std.sys.IoError { .. } => Option<std.sys.Stat>.None }
+        let st = match stat_opt {
+            .Some(s) => s
+            .None => continue
+        }
+        let matched = match_audit_file(known.clone(), path.clone(), st.inode, st.dev)
+        let (by_kitsara, audit_id) = match matched {
+            .Some(id) => (true, id)
+            .None => (false, "")
+        }
+        items.push(TrashItem {
+            name: e.name.clone(),
+            path: path.clone(),
+            size_bytes: trash_item_size(path.clone(), st),
+            modified_at: mtime_secs(st),
+            kind: kind_name(st.kind),
+            moved_by_kitsara: by_kitsara,
+            audit_id,
+        })
+    }
+    items.sort_by(|a: TrashItem, b: TrashItem| -> std.Ordering {
+        if a.modified_at > b.modified_at { return std.Ordering.Less }
+        if a.modified_at < b.modified_at { return std.Ordering.Greater }
+        a.name.cmp(b.name)
+    })
+    let total: u64 = 0u64
+    for it in items.view_of() { total += it.size_bytes }
+    TrashSummary {
+        items: items.clone(),
+        total_bytes: total,
+        partial: Platform.ks_dir_exhausted() != 0i32,
+        available: true,
+        error: "",
+        read_at,
+    }
+}

@@ -1,0 +1,324 @@
+namespace kitsara
+
+/// Binary encodings AppleSMC uses for temperature keys across Intel and Apple Silicon.
+@derive(Copy, Eq) pub enum TempEncoding { Float32, Sp78, Ioft }
+
+pub const FLOAT_TYPE: u32 = 0x666C7420
+pub const SP78_TYPE: u32 = 0x73703738
+pub const IOFT_TYPE: u32 = 0x696F6674
+
+pub const MIN_PLAUSIBLE_C: f32 = 10.0
+pub const MAX_PLAUSIBLE_C: f32 = 125.0
+
+pub fn key_code4(a: u8, b: u8, c: u8, d: u8) -> u32 {
+    (a.to_u32() << 24) | (b.to_u32() << 16) | (c.to_u32() << 8) | d.to_u32()
+}
+
+pub fn key_name(code: u32) -> str {
+    let bytes: [u8; 4] = [
+        (code >> 24).to_u8(),
+        ((code >> 16) & 255u32).to_u8(),
+        ((code >> 8) & 255u32).to_u8(),
+        (code & 255u32).to_u8(),
+    ]
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => "????" }
+}
+
+pub fn encoding_for(data_type: u32, data_size: u32) -> Option<TempEncoding> {
+    if data_size == 4u32 && data_type == FLOAT_TYPE { return .Some(.Float32) }
+    if data_size == 2u32 && data_type == SP78_TYPE { return .Some(.Sp78) }
+    if data_size == 8u32 && data_type == IOFT_TYPE { return .Some(.Ioft) }
+    .None
+}
+
+pub fn decode_temp(encoding: TempEncoding, bytes: [u8]) -> Option<f32> {
+    match encoding {
+        .Float32 => {
+            if bytes.len() < 4u64 { return .None }
+            .Some(std.f32.from_bits(std.bytes.load_u32_le(bytes, 0u64)))
+        }
+        .Sp78 => {
+            if bytes.len() < 2u64 { return .None }
+            .Some(std.bytes.load_i16_be(bytes, 0u64).to_f32() / 256.0)
+        }
+        .Ioft => {
+            if bytes.len() < 8u64 { return .None }
+            .Some((std.bytes.load_i64_le(bytes, 0u64).to_f64() / 65536.0).to_f32())
+        }
+    }
+}
+
+pub fn is_plausible(temp_c: f32) -> bool {
+    std.f32.is_finite(temp_c) && temp_c > MIN_PLAUSIBLE_C && temp_c <= MAX_PLAUSIBLE_C
+}
+
+pub fn is_temperature_key(key: str) -> bool {
+    if key.len() != 4u64 || key.byte(0u64) != 84u8 { return false }
+    let i: u64 = 1u64
+    while i < 4u64 {
+        let b = key.byte(i)
+        let digit = b >= 48u8 && b <= 57u8
+        let upper = b >= 65u8 && b <= 90u8
+        let lower = b >= 97u8 && b <= 122u8
+        if !(digit || upper || lower) { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// `Ta0*` (except `Ta0p`), `TUVS`, `TVV0`, `TVMN`, `TVNN` and `TVN*` are thermal headroom or
+/// voltage telemetry, not temperatures in °C.
+pub fn is_non_temp_t_key(key: str) -> bool {
+    if key.starts_with("Ta0") && !key.starts_with("Ta0p") { return true }
+    if key == "TUVS" || key == "TVV0" || key == "TVMN" || key == "TVNN" { return true }
+    if key.starts_with("TVN") { return true }
+    false
+}
+
+@derive(Copy) pub struct SmcSensor {
+    pub code: u32,
+    pub encoding: TempEncoding,
+}
+
+@derive(Copy) pub struct SmcValue {
+    pub code: u32,
+    pub temp_c: f32,
+}
+
+pub struct SmcSession {
+    pub handle: i32,
+    pub sensors: Vec<SmcSensor>,
+}
+
+/// Opens AppleSMC and remembers every plausible temperature key the firmware exposes.
+pub fn smc_open() -> Option<SmcSession> needs { Platform } {
+    let handle = Platform.ks_smc_open()
+    if handle <= 0 { return .None }
+    let count = Platform.ks_smc_key_count(handle)
+    if count <= 0 {
+        Platform.ks_smc_close(handle)
+        return .None
+    }
+    let sensors: Vec<SmcSensor> = []
+    let n = count.to_u32()
+    let i: u32 = 0u32
+    while i < n {
+        let code = Platform.ks_smc_key_by_index(handle, i)
+        if code != 0u32 {
+            let name = key_name(code)
+            if is_temperature_key(name) && !is_non_temp_t_key(name) {
+                let info = Platform.ks_smc_key_info(handle, code)
+                if info != 0u64 {
+                    let data_size = (info & 4294967295u64).to_u32()
+                    let data_type = (info >> 32).to_u32()
+                    if encoding_for(data_type, data_size) is .Some(encoding) {
+                        sensors.push(SmcSensor { code, encoding })
+                    }
+                }
+            }
+        }
+        i += 1u32
+    }
+    if sensors.is_empty() {
+        Platform.ks_smc_close(handle)
+        return .None
+    }
+    .Some(SmcSession { handle, sensors })
+}
+
+pub fn smc_close(session: SmcSession) needs { Platform } {
+    Platform.ks_smc_close(session.handle)
+}
+
+/// Reads one sample per plausible sensor. Keys that fail or report implausible values are omitted.
+pub fn smc_read(session: SmcSession) -> Vec<SmcValue> needs { Platform } {
+    let out: Vec<SmcValue> = []
+    for sensor in session.sensors.view_of() {
+        let buf: [u8; 32] = [0u8; 32]
+        let n = Platform.ks_smc_read(session.handle, sensor.code, mut buf)
+        if n > 0 {
+            let len = n.to_u64()
+            if decode_temp(sensor.encoding, buf[0..len]) is .Some(temp) {
+                if is_plausible(temp) {
+                    out.push(SmcValue { code: sensor.code, temp_c: temp })
+                }
+            }
+        }
+    }
+    out
+}
+
+/// FourCC code for a key name such as "PSTR" or "F0Ac"; zero when the name is not four bytes.
+pub fn key_code_of(name: str) -> u32 {
+    if name.len() != 4u64 { return 0u32 }
+    key_code4(name.byte(0u64), name.byte(1u64), name.byte(2u64), name.byte(3u64))
+}
+
+pub const FPE2_TYPE: u32 = 0x66706532
+pub const UI8_TYPE: u32 = 0x75693820
+pub const UI16_TYPE: u32 = 0x75693136
+pub const UI32_TYPE: u32 = 0x75693332
+
+/// Decodes scalar SMC channels (fans, power, battery) across firmware encodings.
+pub fn decode_numeric(data_type: u32, bytes: [u8]) -> Option<f32> {
+    if data_type == FLOAT_TYPE {
+        if bytes.len() < 4u64 { return .None }
+        return .Some(std.f32.from_bits(std.bytes.load_u32_le(bytes, 0u64)))
+    }
+    if data_type == SP78_TYPE {
+        if bytes.len() < 2u64 { return .None }
+        return .Some(std.bytes.load_i16_be(bytes, 0u64).to_f32() / 256.0)
+    }
+    if data_type == IOFT_TYPE {
+        if bytes.len() < 8u64 { return .None }
+        return .Some((std.bytes.load_i64_le(bytes, 0u64).to_f64() / 65536.0).to_f32())
+    }
+    if data_type == FPE2_TYPE {
+        if bytes.len() < 2u64 { return .None }
+        let hi = bytes[0u64].to_u32()
+        let lo = bytes[1u64].to_u32()
+        return .Some(((hi << 6u32) | (lo >> 2u32)).to_f32())
+    }
+    if data_type == UI8_TYPE {
+        if bytes.len() < 1u64 { return .None }
+        return .Some(bytes[0u64].to_f32())
+    }
+    if data_type == UI16_TYPE {
+        if bytes.len() < 2u64 { return .None }
+        let v = (bytes[0u64].to_u32() << 8u32) | bytes[1u64].to_u32()
+        return .Some(v.to_f32())
+    }
+    if data_type == UI32_TYPE {
+        if bytes.len() < 4u64 { return .None }
+        let v = (bytes[0u64].to_u32() << 24u32) | (bytes[1u64].to_u32() << 16u32)
+            | (bytes[2u64].to_u32() << 8u32) | bytes[3u64].to_u32()
+        return .Some(v.to_f32())
+    }
+    .None
+}
+
+/// Reads a single non-temperature SMC value (fan RPM, system power, battery/display watts).
+pub fn smc_read_float(session: SmcSession, name: str) -> Option<f32> needs { Platform } {
+    let code = key_code_of(name)
+    if code == 0u32 { return .None }
+    let info = Platform.ks_smc_key_info(session.handle, code)
+    if info == 0u64 { return .None }
+    let data_type = (info >> 32).to_u32()
+    let buf: [u8; 32] = [0u8; 32]
+    let n = Platform.ks_smc_read(session.handle, code, mut buf)
+    if n <= 0 { return .None }
+    let v = decode_numeric(data_type, buf[0..n.to_u64()])
+    match v {
+        .Some(x) => if std.f32.is_finite(x) { .Some(x) } else { .None }
+        .None => .None
+    }
+}
+
+/// Two-tick confirmation filter that drops isolated sensor glitches without smoothing real changes.
+pub struct SpikeFilter {
+    pub confirmed: Vec<(u32, f32)>,
+    pub pending: Vec<(u32, f32)>,
+}
+
+pub fn spike_filter_new() -> SpikeFilter {
+    SpikeFilter { confirmed: [], pending: [] }
+}
+
+pub fn spike_filter_reset() -> SpikeFilter {
+    SpikeFilter { confirmed: [], pending: [] }
+}
+
+const MAX_SINGLE_TICK_JUMP_C: f32 = 35.0
+const DESPIKE_RESET_GAP_MS: u64 = 3000u64
+
+fn spike_lookup(items: Vec<(u32, f32)>, code: u32) -> Option<f32> {
+    for pair in items.view_of() {
+        if pair.0 == code { return Option<f32>.Some(pair.1) }
+    }
+    Option<f32>.None
+}
+
+fn spike_set(items: Vec<(u32, f32)>, code: u32, value: f32) -> Vec<(u32, f32)> {
+    let out: Vec<(u32, f32)> = []
+    let found: bool = false
+    for pair in items.view_of() {
+        if pair.0 == code {
+            out.push((code, value))
+            found = true
+        } else {
+            out.push((pair.0, pair.1))
+        }
+    }
+    if !found { out.push((code, value)) }
+    out
+}
+
+fn spike_remove(items: Vec<(u32, f32)>, code: u32) -> Vec<(u32, f32)> {
+    let out: Vec<(u32, f32)> = []
+    for pair in items.view_of() {
+        if pair.0 != code { out.push((pair.0, pair.1)) }
+    }
+    out
+}
+
+fn spike_retain_present(items: Vec<(u32, f32)>, raw: Vec<SmcValue>) -> Vec<(u32, f32)> {
+    let out: Vec<(u32, f32)> = []
+    for pair in items.view_of() {
+        let present: bool = false
+        for v in raw.view_of() {
+            if v.code == pair.0 { present = true }
+        }
+        if present { out.push((pair.0, pair.1)) }
+    }
+    out
+}
+
+pub fn spike_filter_apply(move f: SpikeFilter, raw: Vec<SmcValue>, elapsed_ms: u64) -> (Vec<(u32, f32)>, SpikeFilter) {
+    if elapsed_ms > DESPIKE_RESET_GAP_MS { f = spike_filter_reset() }
+    f.confirmed = spike_retain_present(f.confirmed.clone(), raw.clone())
+    f.pending = spike_retain_present(f.pending.clone(), raw.clone())
+    let out: Vec<(u32, f32)> = []
+    for v in raw.view_of() {
+        if !std.f32.is_finite(v.temp_c) { continue }
+        match spike_lookup(f.confirmed.clone(), v.code) {
+            .None => {
+                f.confirmed = spike_set(f.confirmed.clone(), v.code, v.temp_c)
+                f.pending = spike_remove(f.pending.clone(), v.code)
+                out.push((v.code, v.temp_c))
+            }
+            .Some(prev) => {
+                if (v.temp_c - prev).abs() <= MAX_SINGLE_TICK_JUMP_C {
+                    f.confirmed = spike_set(f.confirmed.clone(), v.code, v.temp_c)
+                    f.pending = spike_remove(f.pending.clone(), v.code)
+                    out.push((v.code, v.temp_c))
+                } else {
+                    match spike_lookup(f.pending.clone(), v.code) {
+                        .Some(staged) => {
+                            if (v.temp_c - staged).abs() <= MAX_SINGLE_TICK_JUMP_C {
+                                f.confirmed = spike_set(f.confirmed.clone(), v.code, v.temp_c)
+                                f.pending = spike_remove(f.pending.clone(), v.code)
+                                out.push((v.code, v.temp_c))
+                            } else {
+                                f.pending = spike_set(f.pending.clone(), v.code, v.temp_c)
+                                out.push((v.code, prev))
+                            }
+                        }
+                        .None => {
+                            f.pending = spike_set(f.pending.clone(), v.code, v.temp_c)
+                            out.push((v.code, prev))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (out, f)
+}
+
+pub fn spike_values_to_smc(rows: Vec<(u32, f32)>) -> Vec<SmcValue> {
+    let out: Vec<SmcValue> = []
+    for pair in rows.view_of() {
+        out.push(SmcValue { code: pair.0, temp_c: pair.1 })
+    }
+    out
+}

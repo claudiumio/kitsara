@@ -1,0 +1,660 @@
+namespace kitsara
+
+const WIN_W: f32 = 1020.0
+const WIN_H: f32 = 800.0
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { ui.WindowHost, Platform, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Random.Live, std.tasks.PoolTasks } {
+        gui_run()?
+    }
+}
+
+fn set_menubar_title(s: ThermalStatus, temp: Option<f32>, show_temperature: bool, reactive: bool) needs { Platform } {
+    let text = if show_temperature {
+        let reading = fmt_tray_temp(temp)
+        if reactive { "${status_dot(s)} ${reading}" } else { reading }
+    } else {
+        "".clone()
+    }
+    let rgb = status_rgb(s)
+    let a: u8 = if reactive && !(s is .Normal) { 255u8 } else { 0u8 }
+    Platform.ks_menubar_set_title(std.bytes.of_str(text), rgb.0, rgb.1, rgb.2, a)
+}
+
+fn tray_icon_set(tray: TraySettings, status: ThermalStatus) -> i32 {
+    if !tray.show_fox { return -1i32 }
+    if !tray.animate_fox { return 100i32 }
+    if tray.reactive_fox {
+        match status {
+            .Normal => 0i32
+            .Atencao => 1i32
+            .Quente => 2i32
+            .Critico => 3i32
+        }
+    } else {
+        0i32
+    }
+}
+
+fn tray_icon_frame(set: i32, elapsed_ms: u64) -> i32 {
+    if set < 0i32 || set == 100i32 { return 0i32 }
+    let frame_ms: u64 = match set {
+        1i32 => 110u64
+        2i32 => 95u64
+        3i32 => 75u64
+        _ => 150u64
+    }
+    let count: u64 = match set {
+        0i32 => 12u64
+        1i32 => 10u64
+        2i32 => 8u64
+        _ => 8u64
+    }
+    ((elapsed_ms / frame_ms) % count).to_i32()
+}
+
+fn sync_tray_icon(tray: TraySettings, status: ThermalStatus, elapsed_ms: u64, last_key: i32) -> i32 needs { Platform } {
+    let set = tray_icon_set(tray, status)
+    let frame = tray_icon_frame(set, elapsed_ms)
+    let key = set * 1000i32 + frame
+    if key != last_key {
+        Platform.ks_menubar_set_icon(set, frame)
+    }
+    key
+}
+
+fn apply_account_result(mut app: AppState, account: Option<LicResult<AccountView>>) {
+    match account {
+        .Some(result) => {
+            match result {
+                .Ok { value } => {
+                    app.license_account = value.clone()
+                    app.license_account_status = 2u8
+                }
+                .Err { error } => {
+                    let _ = error
+                    app.license_account_status = 3u8
+                }
+            }
+        }
+        .None => {
+            app.license_account = account_view_empty()
+            app.license_account_status = 0u8
+        }
+    }
+}
+
+fn update_license_status(mut app: AppState, at: u64, legacy: Option<str>) {
+    app.license = runtime_status(app.license_runtime.clone(), legacy, at)
+    if lite_mode(app.license.clone()) && !tab_available_lite(app.tab) { app.tab = .Overview }
+}
+
+fn apply_license_event(mut app: AppState, move ev: LicenseEvent) -> bool {
+    match ev {
+        .Refreshed { runtime, outcome, at } => {
+            app.license_runtime = runtime
+            let prev_state = app.license.state
+            let prev_days = app.license.days_left
+            let prev_signed = app.license.signed_in
+            let prev_reauth = app.license.needs_reauth
+            update_license_status(mut app, at, settings_license_key(app.settings.clone()))
+            !(outcome is .Skipped) || prev_state != app.license.state || prev_days != app.license.days_left || prev_signed != app.license.signed_in || prev_reauth != app.license.needs_reauth
+        }
+        .RefreshDone { runtime, result, account, at } => {
+            app.license_runtime = runtime
+            match result {
+                .Ok { value } => {
+                    let _ = value
+                    app.license_message = "License checked with the server.".clone()
+                }
+                .Err { error } => {
+                    app.license_message = friendly_license_error(lic_err_code(error))
+                }
+            }
+            apply_account_result(mut app, account)
+            update_license_status(mut app, at, settings_license_key(app.settings.clone()))
+            true
+        }
+        .AccountLoaded { runtime, result, at } => {
+            let has_session = runtime.loaded && runtime.session_token.is_some()
+            app.license_runtime = runtime
+            if has_session {
+                apply_account_result(mut app, Option<LicResult<AccountView>>.Some(result))
+            } else {
+                apply_account_result(mut app, Option<LicResult<AccountView>>.None)
+            }
+            update_license_status(mut app, at, settings_license_key(app.settings.clone()))
+            true
+        }
+        .CodeRequested { runtime, result, at } => {
+            app.license_runtime = runtime
+            match result {
+                .None => {
+                    app.license_code_sent = true
+                    app.license_message = "If this email has a purchase, a one-time code was sent. In the local sandbox it appears only in the simulated mailbox file, never in the app or API response.".clone()
+                }
+                .Some(err) => {
+                    app.license_message = friendly_license_error(lic_err_code(err))
+                }
+            }
+            update_license_status(mut app, at, settings_license_key(app.settings.clone()))
+            true
+        }
+        .CodeVerified { runtime, result, account, at } => {
+            app.license_runtime = runtime
+            app.license_verify_pending = false
+            match result {
+                .Ok { value } => {
+                    let _ = value
+                    app.license_code = ""
+                    app.license_code_sent = false
+                    app.license_message = "Signed in. This machine will now register or renew its license automatically.".clone()
+                    apply_account_result(mut app, account)
+                }
+                .Err { error } => {
+                    app.license_message = friendly_license_error(lic_err_code(error))
+                }
+            }
+            update_license_status(mut app, at, settings_license_key(app.settings.clone()))
+            true
+        }
+        .DeviceRemoved { runtime, result, account, at } => {
+            app.license_runtime = runtime
+            match result {
+                .Ok { value } => {
+                    app.license_account = value
+                    app.license_account_status = 2u8
+                    app.license_message = "Machine removed. If this was another machine, its session is now revoked; this machine can register if a slot opened.".clone()
+                }
+                .Err { error } => {
+                    app.license_message = friendly_license_error(lic_err_code(error))
+                    apply_account_result(mut app, account)
+                }
+            }
+            update_license_status(mut app, at, settings_license_key(app.settings.clone()))
+            true
+        }
+        .SignedOut { runtime, err, at, all, clear_license, local_ok } => {
+            app.license_runtime = runtime
+            app.license_account = account_view_empty()
+            app.license_account_status = 0u8
+            match err {
+                .Some(error) => {
+                    if clear_license {
+                        app.license_message = "Couldn't remove every saved license credential. Check disk and keychain access and try again.".clone()
+                    } else {
+                        app.license_message = friendly_license_error(lic_err_code(error))
+                    }
+                }
+                .None => {
+                    if clear_license {
+                        app.license_message = if local_ok { "License data removed from this machine.".clone() } else { "Couldn't remove every saved license credential. Check disk and keychain access and try again.".clone() }
+                    } else {
+                        app.license_message = if all { "Signed out on every machine. This machine's offline lease was removed.".clone() } else { "Signed out on this machine. The other machines keep their sessions.".clone() }
+                    }
+                }
+            }
+            if clear_license {
+                update_license_status(mut app, at, Option<str>.None)
+            } else {
+                update_license_status(mut app, at, settings_license_key(app.settings.clone()))
+            }
+            true
+        }
+    }
+}
+
+fn drain_license_events(mut app: AppState, ev_ch: std.sync.Channel<LicenseEvent>) -> bool {
+    let changed = false
+    let running = true
+    while running {
+        match ev_ch.try_recv() {
+            .Ok { value } => {
+                let _ = apply_license_event(mut app, move value)
+                changed = true
+            }
+            .Err { error } => { running = false }
+        }
+    }
+    changed
+}
+
+fn flush_license_commands(mut app: AppState, cmd_ch: std.sync.Channel<LicenseCmd>) {
+    while app.license_pending.len() > 0u64 {
+        match app.license_pending.try_pop() {
+            .Some(cmd) => { let _ = cmd_ch.try_send(move cmd) }
+            .None => {}
+        }
+    }
+}
+
+fn flush_storage_commands(mut app: AppState, cmd_ch: std.sync.Channel<StorageCmd>, cancel: std.sync.Atomic<u64>) {
+    while app.storage_pending.len() > 0u64 {
+        match app.storage_pending.try_pop() {
+            .Some(cmd) => {
+                match cmd {
+                    .Scan { ai_enabled } => {
+                        cancel.store(0u64, std.sync.Ordering.Relaxed)
+                        let _ = cmd_ch.try_send(move StorageCmd.Scan { ai_enabled })
+                    }
+                    .Cancel => {
+                        if app.storage_scanning {
+                            cancel.store(1u64, std.sync.Ordering.Relaxed)
+                        } else {
+                            cancel.store(0u64, std.sync.Ordering.Relaxed)
+                        }
+                    }
+                    .Stop => {
+                        cancel.store(1u64, std.sync.Ordering.Relaxed)
+                        let _ = cmd_ch.try_send(move cmd)
+                    }
+                    _ => { let _ = cmd_ch.try_send(move cmd) }
+                }
+            }
+            .None => {}
+        }
+    }
+}
+
+fn main_progress_snapshot(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>) -> ScanProgress {
+    std.sync.Shared.with_mutex<ScanProgress, ScanProgress>(prog, |mut p: ScanProgress| -> ScanProgress { p.clone() })
+}
+
+fn main_progress_equals(a: Option<ScanProgress>, b: ScanProgress) -> bool {
+    match a {
+        .None => false
+        .Some(p) => p.scan_id == b.scan_id && p.phase == b.phase && p.scanned_items == b.scanned_items && p.scanned_bytes == b.scanned_bytes && p.safe_bytes == b.safe_bytes && p.review_bytes == b.review_bytes && p.current_path.clone() == b.current_path
+    }
+}
+
+fn apply_storage_event(mut app: AppState, move ev: StorageEvent) -> bool needs { std.sys.Fs, std.sys.Env, Platform } {
+    match ev {
+        .ScanFinished { scan, trash, audit } => {
+            app.storage_scanning = false
+            app.storage_progress = Option<ScanProgress>.None
+            let cancelled = is_cancelled_scan(scan.clone())
+            let previous = app.storage_scan
+            let next = apply_finished_scan(previous, scan.clone())
+            app.storage_scan = next
+            if cancelled {
+                app.storage_error = "Scan cancelled.".clone()
+            } else {
+                app.storage_error = ""
+                match app.storage_scan.clone() {
+                    .Some(current) => {
+                        app.storage_selected = prune_selection(current.review_items.clone(), app.storage_selected.clone())
+                        app.snapshots = current.snapshots.clone()
+                    }
+                    .None => {}
+                }
+            }
+            app.trash = Option<TrashSummary>.Some(trash)
+            app.audit = audit
+            true
+        }
+        .CleanupFinished { outcome, next_scan, trash, audit } => {
+            app.storage_busy = false
+            app.storage_error = ""
+            app.storage_result = Option<CleanupOutcome>.Some(outcome.clone())
+            app.storage_message = outcome.message
+            app.storage_scan = Option<StorageScan>.Some(next_scan.clone())
+            app.storage_selected = []
+            app.storage_confirming = false
+            app.trash = Option<TrashSummary>.Some(trash)
+            app.audit = audit
+            app.snapshots = next_scan.snapshots.clone()
+            true
+        }
+        .CleanupFailed { message } => {
+            app.storage_busy = false
+            app.storage_error = message
+            true
+        }
+        .TrashRefreshed { trash, audit } => {
+            app.trash = Option<TrashSummary>.Some(trash)
+            app.audit = audit
+            true
+        }
+        .AutoFinished { result } => {
+            if result.ran {
+                app.settings.last_automatic_run = Option<u64>.Some(result.now)
+                let _ = settings_save(app.settings.clone())
+            }
+            app.trash = Option<TrashSummary>.Some(result.trash)
+            app.audit = result.audit
+            let notice = auto_cleanup_notice(result.message.clone(), result.warnings.clone(), result.moved, result.audit_failed)
+            if notice != "" {
+                app.storage_result = Option<CleanupOutcome>.None
+                app.storage_message = notice.clone()
+                if auto_cleanup_should_notify(notice.clone(), result.moved, result.audit_failed) {
+                    notify_user("Kitsara Storage", notice.clone())
+                }
+            }
+            if result.moved > 0u64 {
+                match app.storage_scan.clone() {
+                    .Some(scan) => {
+                        let next = without_moved(scan, result.moved_ids.clone())
+                        app.storage_selected = prune_selection(next.review_items.clone(), app.storage_selected.clone())
+                        app.storage_scan = Option<StorageScan>.Some(next)
+                    }
+                    .None => {}
+                }
+            }
+            true
+        }
+    }
+}
+
+fn drain_storage_events(mut app: AppState, ev_ch: std.sync.Channel<StorageEvent>) -> bool needs { std.sys.Fs, std.sys.Env, Platform } {
+    let changed = false
+    let running = true
+    while running {
+        match ev_ch.try_recv() {
+            .Ok { value } => {
+                let _ = apply_storage_event(mut app, move value)
+                changed = true
+            }
+            .Err { error } => { running = false }
+        }
+    }
+    changed
+}
+
+priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError } {
+    let sampler = match active_sampler_open() {
+        .Some(s) => s
+        .None => {
+            std.sys.Stdio.write_out("No temperature sensors available\n")?
+            return 1u8
+        }
+    }
+    let (first_snap, sampler) = sampler.collect()
+    let snap = first_snap
+    let boot_now = now_seconds()
+    let settings = settings_load()
+    let license_input = settings.license_key.clone()
+    let license_runtime = license_runtime_new()
+    let reload_err = runtime_reload(mut license_runtime)
+    let license = runtime_status(license_runtime.clone(), settings_license_key(settings.clone()), boot_now)
+    let license_message = match reload_err {
+        .Some(err) => friendly_license_error(lic_err_code(err))
+        .None => "".clone()
+    }
+    let license_email = match license.email.clone() { .Some(e) => e, .None => "".clone() }
+    let history: Vec<HistorySample> = []
+    match snap.general_c {
+        .Some(v) => { history.push(HistorySample { temp_c: v, at: boot_now }) }
+        .None => {}
+    }
+    let accent_input = settings.appearance.accent.clone()
+    let thermal_normal_input = settings.appearance.thermal.normal.clone()
+    let thermal_atencao_input = settings.appearance.thermal.atencao.clone()
+    let thermal_quente_input = settings.appearance.thermal.quente.clone()
+    let thermal_critico_input = settings.appearance.thermal.critico.clone()
+    let sh = ui.Window.open(WIN_W, WIN_H, "Kitsara", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() {
+        sampler.close()
+        return 2u8
+    }
+    let logo_pixels = std.enc.base64_decode_vec(std.bytes.of_str(LOGO_RGBA_B64.clone()), std.enc.Base64.Standard) catch { std.Malformed { .. } => std.bytes.of_str("") }
+    let logo_image = sh.upload_image(logo_pixels, 64u64, 64u64)
+    let app = AppState {
+        logo: logo_image,
+        snap,
+        tab: Tab.Overview,
+        process_sort: ProcessSort.Cpu,
+        process_query: "",
+        sensor_filter: SensorFilter.All,
+        sensor_query: "",
+        settings,
+        license,
+        license_runtime,
+        license_pending: [],
+        license_email,
+        license_code: "",
+        license_code_sent: false,
+        license_verify_pending: false,
+        license_account: account_view_empty(),
+        license_account_status: 0u8,
+        license_input,
+        license_message,
+        storage_scan: Option<StorageScan>.None,
+        storage_selected: [],
+        storage_message: "",
+        storage_scanning: false,
+        storage_busy: false,
+        storage_progress: Option<ScanProgress>.None,
+        storage_error: "",
+        storage_result: Option<CleanupOutcome>.None,
+        storage_confirming: false,
+        storage_open_safe: true,
+        storage_open_review: true,
+        storage_open_protected: false,
+        storage_open_large: false,
+        storage_open_history: false,
+        storage_pending: [],
+        trash: Option<TrashSummary>.None,
+        snapshots: [],
+        now_secs: boot_now,
+        history,
+        core_history: [],
+        audit: [],
+        sidebar_collapsed: false,
+        settings_section: SettingsSection.Appearance,
+        accent_input,
+        thermal_normal_input,
+        thermal_atencao_input,
+        thermal_quente_input,
+        thermal_critico_input,
+        settings_message: "",
+        alerts_enabled: true,
+    }
+    let _ = sh.set_dock_icon_visible(false)
+    let is_mac = Platform.ks_is_mac() != 0i32
+    let start_visible = !is_mac || Platform.ks_env_flag(std.bytes.of_str("KITSARA_SHOW")) != 0i32
+    let _ = sh.set_visible(start_visible)
+    if start_visible { Platform.ks_app_activate() }
+    let _ = Platform.ks_menubar_init()
+    app.alerts_enabled = Platform.ks_menubar_alerts_enabled() != 0i32
+    set_menubar_title(app.snap.status, app.snap.general_c, app.settings.tray.show_temperature, app.settings.tray.reactive_temperature)
+    let w = ui.Scene.open<Msg>(8192u64, WIN_W, WIN_H)
+    let motion_now = motion_pref(app.settings.appearance.motion)
+    w.prefer(motion_now)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let text = ui.OutlineText { advance: 8.5 }
+    w.input_with(mut app, .Tick { now_ns: 500000000u64 }, draw, on)
+    let kind = w.step_with(app, mut sh, text, draw)
+    if !(kind is ui.engine.FrameKind.Idle) {
+        let _ = sh.present(mut w, kind, w.wants_frame())
+    }
+    let exit_code: u8 = scope {
+        let cmd_ch: std.sync.Channel<StorageCmd> = std.sync.Channel.new<StorageCmd>(64u64)
+        let ev_ch: std.sync.Channel<StorageEvent> = std.sync.Channel.new<StorageEvent>(64u64)
+        let prog: std.sync.Shared<std.sync.Mutex<ScanProgress>> = std.sync.Shared.new_mutex<ScanProgress>(empty_scan_progress())
+        let cancel: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+        let worker = fork {
+            provide { std.sys.Env.Snapshot } {
+                storage_worker_loop(cmd_ch, ev_ch, prog, cancel)
+            }
+        }
+        let lic_cmd_ch: std.sync.Channel<LicenseCmd> = std.sync.Channel.new<LicenseCmd>(64u64)
+        let lic_ev_ch: std.sync.Channel<LicenseEvent> = std.sync.Channel.new<LicenseEvent>(64u64)
+        let lic_init = app.license_runtime.clone()
+        let lic_worker = fork {
+            provide { std.sys.Env.Snapshot } {
+                license_worker_loop(lic_init, lic_cmd_ch, lic_ev_ch)
+            }
+        }
+        let _ = cmd_ch.try_send(move StorageCmd.RefreshTrash)
+        let _ = lic_cmd_ch.try_send(move LicenseCmd.MaybeRefresh { trigger: RefreshTrigger.Startup, at: boot_now })
+        let timer = std.time.Timer.start()
+        let tray_timer = std.time.Timer.start()
+        let tray_key = sync_tray_icon(app.settings.tray, app.snap.status, 0u64, -999999i32)
+        let last_alert_secs: u64 = 0u64
+        let next_sample_ms: u64 = 1000u64
+        let auto_timer = std.time.Timer.start()
+        let auto_first = true
+        let license_timer = std.time.Timer.start()
+        let visible = start_visible
+        let open = true
+        while open {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
+            let raw_n = sh.poll_window(50u64, mut into, mut w, text)
+            let close_clicked = false
+            let app_quit = false
+            let ri = 0u64
+            while ri < raw_n {
+                let e = into[ri]
+                if e.kind == ui.engine.EV_QUIT {
+                    if (e.mods & ui.QUIT_APP) != 0u32 {
+                        app_quit = true
+                    } else {
+                        close_clicked = true
+                    }
+                } else {
+                    let _ = sh.post_event(e.kind, e.mods, e.a, e.b)
+                }
+                ri += 1u64
+            }
+            if app_quit {
+                open = false
+            } else {
+                if close_clicked {
+                    if is_mac {
+                        visible = false
+                        sh.set_visible(false)
+                        w.invalidate()
+                    } else {
+                        open = false
+                    }
+                }
+                if open {
+                    open = sh.poll_inputs_with(0u64, mut into, mut w, mut app, text, draw, on)
+                }
+            }
+            if open {
+                let action = Platform.ks_menubar_poll()
+                if action == 2i32 { open = false }
+                if action == 1i32 {
+                    visible = !visible
+                    sh.set_visible(visible)
+                    if visible { Platform.ks_app_activate() }
+                    w.invalidate()
+                }
+                if action == 3i32 {
+                    visible = true
+                    sh.set_visible(true)
+                    Platform.ks_app_activate()
+                    let at = now_seconds()
+                    app.license_pending.push(LicenseCmd.MaybeRefresh { trigger: RefreshTrigger.Open, at })
+                    update_license_status(mut app, at, settings_license_key(app.settings.clone()))
+                    w.invalidate()
+                }
+                if action == 4i32 {
+                    visible = true
+                    sh.set_visible(true)
+                    Platform.ks_app_activate()
+                    app.tab = Tab.Storage
+                    let at = now_seconds()
+                    app.license_pending.push(LicenseCmd.MaybeRefresh { trigger: RefreshTrigger.Open, at })
+                    update_license_status(mut app, at, settings_license_key(app.settings.clone()))
+                    w.invalidate()
+                }
+                if action == 5i32 {
+                    app.alerts_enabled = Platform.ks_menubar_alerts_enabled() != 0i32
+                    w.invalidate()
+                }
+                if timer.elapsed_ms() >= next_sample_ms {
+                    let (next_snap, next_sampler) = sampler.collect()
+                    sampler = next_sampler
+                    app.now_secs = now_seconds()
+                    match next_snap.general_c {
+                        .Some(v) => { app.history = history_push(app.history.clone(), v, app.now_secs) }
+                        .None => {}
+                    }
+                    app.core_history = core_history_push(app.core_history.clone(), next_snap.cores.clone())
+                    if next_snap.status is .Critico && !(app.snap.status is .Critico) && Platform.ks_menubar_alerts_enabled() != 0i32 {
+                        let due = if last_alert_secs == 0u64 { true } else { app.now_secs >= last_alert_secs + 300u64 }
+                        if due {
+                            last_alert_secs = app.now_secs
+                            let body = match next_snap.general_c {
+                                .Some(t) => "Overall temperature is ${fmt_temp(t)}. Quit the heaviest apps and let your machine cool down."
+                                .None => "Too hot. Quit the heaviest apps and let your machine cool down.".clone()
+                            }
+                            notify_user("Kitsara: too hot", body)
+                        }
+                    }
+                    app.snap = next_snap
+                    app.license = runtime_status(app.license_runtime.clone(), settings_license_key(app.settings.clone()), app.now_secs)
+                    if lite_mode(app.license.clone()) && !tab_available_lite(app.tab) { app.tab = .Overview }
+                    set_menubar_title(app.snap.status, app.snap.general_c, app.settings.tray.show_temperature, app.settings.tray.reactive_temperature)
+                    timer = std.time.Timer.start()
+                    w.invalidate()
+                }
+                if auto_first || auto_timer.elapsed_ms() >= AUTO_TICK_MS {
+                    auto_first = false
+                    auto_timer = std.time.Timer.start()
+                    let now = now_seconds()
+                    if license_active_now(app.license.clone(), now) && auto_cleanup_due(app.settings.clone(), now) {
+                        app.storage_pending.push(StorageCmd.AutoCleanup { now })
+                    }
+                }
+                if license_timer.elapsed_ms() >= 15000u64 {
+                    license_timer = std.time.Timer.start()
+                    app.license_pending.push(LicenseCmd.MaybeRefresh { trigger: RefreshTrigger.Timer, at: now_seconds() })
+                }
+                let storage_changed = drain_storage_events(mut app, ev_ch)
+                flush_storage_commands(mut app, cmd_ch, cancel)
+                let license_changed = drain_license_events(mut app, lic_ev_ch)
+                flush_license_commands(mut app, lic_cmd_ch)
+                if app.storage_scanning {
+                    let ps = main_progress_snapshot(prog)
+                    if !main_progress_equals(app.storage_progress.clone(), ps.clone()) {
+                        app.storage_progress = Option<ScanProgress>.Some(ps)
+                        storage_changed = true
+                    }
+                }
+                if storage_changed || license_changed { w.invalidate() }
+                tray_key = sync_tray_icon(app.settings.tray, app.snap.status, tray_timer.elapsed_ms(), tray_key)
+                let want_motion = motion_pref(app.settings.appearance.motion)
+                if want_motion != motion_now {
+                    w.prefer(want_motion)
+                    motion_now = want_motion
+                }
+                let k = w.step_with(app, mut sh, text, draw)
+                if !(k is ui.engine.FrameKind.Idle) {
+                    let _ = sh.present(mut w, k, w.wants_frame())
+                }
+            }
+        }
+        cancel.store(1u64, std.sync.Ordering.Relaxed)
+        let storage_draining = true
+        while storage_draining {
+            match cmd_ch.try_recv() {
+                .Ok { value } => { let _ = value }
+                .Err { error } => { storage_draining = false }
+            }
+        }
+        let _ = cmd_ch.try_send(move StorageCmd.Stop)
+        let draining = true
+        while draining {
+            match lic_cmd_ch.try_recv() {
+                .Ok { value } => { let _ = value }
+                .Err { error } => { draining = false }
+            }
+        }
+        let _ = lic_cmd_ch.try_send(move LicenseCmd.Stop)
+        std.tasks.Task.join_ok(move lic_worker)
+        std.sync.Channel.release<LicenseCmd>(move lic_cmd_ch)
+        std.sync.Channel.release<LicenseEvent>(move lic_ev_ch)
+        std.tasks.Task.join_ok(move worker)
+        std.sync.Channel.release<StorageCmd>(move cmd_ch)
+        std.sync.Channel.release<StorageEvent>(move ev_ch)
+        std.sync.Shared.release_mutex<ScanProgress>(move prog)
+        Platform.ks_menubar_destroy()
+        sh.close()
+        sampler.close()
+        0u8
+    }
+    exit_code
+}

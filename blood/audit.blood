@@ -1,0 +1,262 @@
+namespace kitsara
+
+/// Append-only ledger of every cleanup Kitsara ran, so the Trash view can tell what
+/// the app moved and when. Stored as JSON lines next to the settings.
+pub const AUDIT_MAX_ENTRIES: u64 = 500u64
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+pub struct AuditEntry {
+    pub auditId: str
+    pub scanId: str
+    pub path: str
+    pub trashPath: str
+    pub sizeBytes: u64
+    pub result: str
+    pub at: u64
+    pub trashInode: u64 = 0u64
+    pub trashDev: u64 = 0u64
+    pub error: str = ""
+    pub ruleId: str = ""
+    pub category: str = ""
+    pub reason: str = ""
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+struct LegacyAuditEntry {
+    pub audit_id: str = ""
+    pub timestamp: u64 = 0u64
+    pub original_path: str = ""
+    pub trash_path: Option<str> = Option<str>.None
+    pub size_bytes: u64 = 0u64
+    pub rule_id: str = ""
+    pub category: str = ""
+    pub reason: str = ""
+    pub result: str = ""
+    pub error: Option<str> = Option<str>.None
+}
+
+pub fn audit_dir() -> str needs { std.sys.Env } {
+    app_data_dir()
+}
+
+pub fn audit_file() -> str needs { std.sys.Env } {
+    join_path(audit_dir(), "cleanup-log.jsonl")
+}
+
+fn parse_audit_line(trimmed: str) -> Option<AuditEntry> {
+    let decoded: Option<AuditEntry> = try {
+        Option<AuditEntry>.Some(std.json.decode<AuditEntry>(trimmed.clone())?)
+    } catch { std.json.Bad { .. } => Option<AuditEntry>.None }
+    match decoded {
+        .Some(entry) => if entry.auditId != "" || entry.path != "" { return Option<AuditEntry>.Some(entry) }
+        .None => {}
+    }
+    let legacy: Option<LegacyAuditEntry> = try {
+        Option<LegacyAuditEntry>.Some(std.json.decode<LegacyAuditEntry>(trimmed)?)
+    } catch { std.json.Bad { .. } => Option<LegacyAuditEntry>.None }
+    match legacy {
+        .Some(old) => if old.audit_id != "" || old.original_path != "" {
+            Option<AuditEntry>.Some(AuditEntry {
+                auditId: old.audit_id.clone(),
+                scanId: "".clone(),
+                path: old.original_path.clone(),
+                trashPath: match old.trash_path { .Some(p) => p, .None => "".clone() },
+                sizeBytes: old.size_bytes,
+                result: old.result.clone(),
+                at: old.timestamp,
+                trashInode: 0u64,
+                trashDev: 0u64,
+                error: match old.error { .Some(e) => e, .None => "".clone() },
+                ruleId: old.rule_id.clone(),
+                category: old.category.clone(),
+                reason: old.reason.clone(),
+            })
+        } else {
+            Option<AuditEntry>.None
+        }
+        .None => Option<AuditEntry>.None
+    }
+}
+
+pub fn parse_audit(text: str) -> Vec<AuditEntry> {
+    let out: Vec<AuditEntry> = []
+    for line in std.text.split(text, "\n").view_of() {
+        let trimmed = std.text.trim(line.clone())
+        if trimmed == "" { continue }
+        match parse_audit_line(trimmed) {
+            .Some(entry) => out.push(entry),
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn audit_encode(entries: Vec<AuditEntry>) -> str {
+    let out = ""
+    for e in entries.view_of() {
+        out.push(std.json.encode(e.clone()))
+        out.push("\n")
+    }
+    out
+}
+
+pub fn audit_load() -> Vec<AuditEntry> needs { std.sys.Fs, std.sys.Env } {
+    let path = audit_file()
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return []
+        std.Malformed { .. } => return []
+    }
+    parse_audit(text)
+}
+
+/// Keeps the newest entries when the ledger grows past `AUDIT_MAX_ENTRIES`.
+priv fn trim_audit(existing: Vec<AuditEntry>, added: Vec<AuditEntry>) -> Vec<AuditEntry> {
+    let all: Vec<AuditEntry> = []
+    for e in existing.view_of() { all.push(e.clone()) }
+    for e in added.view_of() { all.push(e.clone()) }
+    if all.len() <= AUDIT_MAX_ENTRIES { return all }
+    let out: Vec<AuditEntry> = []
+    let start = all.len() - AUDIT_MAX_ENTRIES
+    let i = start
+    while i < all.len() {
+        out.push(all[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+pub fn audit_trim_text(text: str) -> (str, bool) {
+    let lines = std.text.split(text, "\n")
+    let nonempty: u64 = 0u64
+    for line in lines.view_of() {
+        if std.text.trim(line.clone()) != "" { nonempty += 1u64 }
+    }
+    if nonempty <= AUDIT_MAX_ENTRIES { return (text.clone(), false) }
+    let keep_from = nonempty - AUDIT_MAX_ENTRIES
+    let out = ""
+    let idx: u64 = 0u64
+    for line in lines.view_of() {
+        if std.text.trim(line.clone()) == "" { continue }
+        if idx >= keep_from {
+            out.push(line.clone())
+            out.push("\n")
+        }
+        idx += 1u64
+    }
+    (out, true)
+}
+
+pub fn audit_append_to(path: str, entries: Vec<AuditEntry>) -> bool needs { std.sys.Fs } {
+    if entries.is_empty() { return true }
+    let existing = std.sys.Fs.read_text(path.clone()) catch {
+        std.sys.IoError { kind } => if kind is .NotFound { "" } else { return false }
+        std.Malformed { .. } => return false
+    }
+    let sep = if existing.len > 0u64 && existing.byte(existing.len - 1u64) != 10u8 { "\n".clone() } else { "".clone() }
+    let payload = "${sep}${audit_encode(entries)}"
+    let fd = std.sys.Fs.open(path.clone(), std.sys.OpenHow.Append) catch { std.sys.IoError { .. } => return false }
+    let wrote = try { std.sys.Fs.write_all(fd, payload)?; true } catch { std.sys.IoError { .. } => false }
+    std.sys.Fs.close_quiet(fd)
+    if !wrote { return false }
+    let current = std.sys.Fs.read_text(path.clone()) catch {
+        std.sys.IoError { .. } => return true
+        std.Malformed { .. } => return true
+    }
+    let (trimmed, over) = audit_trim_text(current)
+    if !over { return true }
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(trimmed))?; true } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+pub fn audit_append(entries: Vec<AuditEntry>) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if entries.is_empty() { return true }
+    let dir = audit_dir()
+    let _ = std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return false }
+    audit_append_to(audit_file(), entries)
+}
+
+fn audit_id(scan_id: str, path: str, at: u64, seq: u64) -> str {
+    let digest = std.hash.blake3(std.bytes.of_str("${scan_id}|${path}|${at}|${seq}"))
+    std.enc.hex_32(digest)
+}
+
+priv fn audit_moved(scan_id: str, path: str, trash_path: str, size_bytes: u64, at: u64, seq: u64) -> AuditEntry {
+    audit_moved_file(
+        scan_id, path, trash_path, size_bytes, at, seq, 0u64, 0u64,
+        "", "", "",
+    )
+}
+
+pub fn audit_record(
+    scan_id: str,
+    path: str,
+    trash_path: str,
+    size_bytes: u64,
+    at: u64,
+    seq: u64,
+    result: str,
+    error: str,
+    rule_id: str,
+    category: str,
+    reason: str,
+) -> AuditEntry {
+    AuditEntry {
+        auditId: audit_id(scan_id, path, at, seq),
+        scanId: scan_id.clone(),
+        path: path.clone(),
+        trashPath: trash_path.clone(),
+        sizeBytes: size_bytes,
+        result: result.clone(),
+        at,
+        trashInode: 0u64,
+        trashDev: 0u64,
+        error: error.clone(),
+        ruleId: rule_id.clone(),
+        category: category.clone(),
+        reason: reason.clone(),
+    }
+}
+
+pub fn audit_moved_file(
+    scan_id: str,
+    path: str,
+    trash_path: str,
+    size_bytes: u64,
+    at: u64,
+    seq: u64,
+    trash_inode: u64,
+    trash_dev: u64,
+    rule_id: str,
+    category: str,
+    reason: str,
+) -> AuditEntry {
+    let entry = audit_record(
+        scan_id, path, trash_path, size_bytes, at, seq,
+        "moved".clone(), "".clone(), rule_id, category, reason,
+    )
+    entry.trashInode = trash_inode
+    entry.trashDev = trash_dev
+    entry
+}
+
+/// True when the Trash entry came from a Kitsara cleanup recorded in the ledger.
+priv fn match_audit(known: Vec<AuditEntry>, trash_path: str) -> Option<str> {
+    match_audit_file(known, trash_path, 0u64, 0u64)
+}
+
+/// Matches a Trash file by path and, when the ledger recorded it, by file identity so a
+/// different file that later reuses the same Trash name is not attributed to Kitsara.
+pub fn match_audit_file(known: Vec<AuditEntry>, trash_path: str, inode: u64, dev: u64) -> Option<str> {
+    let i = known.len()
+    while i > 0u64 {
+        let entry = known[i - 1u64]
+        if entry.result == "moved" && entry.trashPath == trash_path {
+            if entry.trashInode == 0u64 || (entry.trashInode == inode && entry.trashDev == dev) {
+                return Option<str>.Some(entry.auditId.clone())
+            }
+        }
+        i -= 1u64
+    }
+    .None
+}

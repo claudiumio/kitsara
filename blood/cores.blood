@@ -1,0 +1,431 @@
+namespace kitsara
+
+@derive(Copy, Eq) pub enum CoreKind { Performance, Efficiency, Super, Core, Unknown }
+
+pub fn CoreKind.from_label(label: str) -> CoreKind {
+    if label == "P" { return .Performance }
+    if label == "E" { return .Efficiency }
+    if label == "S" { return .Super }
+    if label == "C" { return .Core }
+    .Unknown
+}
+
+pub fn CoreKind.code(k: CoreKind) -> str {
+    match k {
+        .Performance => "P"
+        .Efficiency => "E"
+        .Super => "S"
+        .Core => "C"
+        .Unknown => "N"
+    }
+}
+
+pub fn CoreKind.title(k: CoreKind) -> str {
+    match k {
+        .Performance => "Performance"
+        .Efficiency => "Efficiency"
+        .Super => "Super"
+        .Core => "Core"
+        .Unknown => "Core"
+    }
+}
+
+pub fn CoreKind.rank(k: CoreKind) -> u8 {
+    match k {
+        .Performance => 0u8
+        .Efficiency => 1u8
+        .Super => 2u8
+        .Core => 3u8
+        .Unknown => 4u8
+    }
+}
+
+@derive(Copy, Eq) pub enum ChipVariant { Base, Pro, Max, Ultra }
+
+pub struct CoreSlot {
+    pub kind: CoreKind,
+    pub tier_index: u64,
+    pub number: u64,
+    pub keys: Vec<str>,
+    pub cpu_index: i32,
+}
+
+pub fn CoreSlot.label(slot: CoreSlot) -> str {
+    "${slot.kind.code()}${slot.number}"
+}
+
+pub struct CoreMap {
+    pub slots: Vec<CoreSlot>,
+    pub source: str,
+    pub family: str,
+}
+
+fn list(items: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.clone()) }
+    out
+}
+
+fn has_key(available: Vec<str>, key: str) -> bool {
+    for k in available.view_of() {
+        if k == key { return true }
+    }
+    false
+}
+
+fn brand_tokens(brand: str) -> Vec<str> {
+    brand.split(" ")
+}
+
+pub fn family_for_brand(brand: str) -> str {
+    let tokens = brand_tokens(brand)
+    if tokens.len() < 2u64 { return "" }
+    let token = tokens[1u64]
+    for name in ["M1", "M2", "M3", "M4", "M5", "M6"] {
+        if token == name { return name.clone() }
+    }
+    ""
+}
+
+fn base_max_perf(family: str) -> u64 {
+    if family == "" { 0u64 } else { 4u64 }
+}
+
+pub fn variant_for_brand(brand: str, perf_total: u64, max_perf: u64) -> ChipVariant {
+    let tokens = brand_tokens(brand)
+    let i: u64 = 2u64
+    while i < tokens.len() {
+        let token = std.text.lower(tokens[i])
+        if token == "ultra" { return .Ultra }
+        if token == "max" { return .Max }
+        if token == "pro" { return .Pro }
+        i += 1u64
+    }
+    if perf_total <= max_perf { .Base } else { .Pro }
+}
+
+fn table_candidates(family: str, kind: CoreKind, variant: ChipVariant, has_super: bool) -> Vec<str> {
+    let is_base = variant is .Base
+    if family == "M1" {
+        if kind is .Performance {
+            return list(["Tp01","Tp05","Tp0D","Tp0H","Tp0L","Tp0P","Tp0X","Tp0b","Tp21","Tp25","Tp2D","Tp2H","Tp2L","Tp2P","Tp2X","Tp2b"])
+        }
+        if kind is .Efficiency { return list(["Tp09","Tp0T","Tp29","Tp2T"]) }
+        return list([])
+    }
+    if family == "M2" {
+        if kind is .Performance {
+            if is_base { return list(["Tp01","Tp05","Tp09","Tp0D"]) }
+            return list(["Tp01","Tp05","Tp09","Tp0D","Tp0X","Tp0b","Tp0f","Tp0j"])
+        }
+        if kind is .Efficiency {
+            if is_base { return list(["Tp0f","Tp0j","Tp0n","Tp0r"]) }
+            return list(["Tp1h","Tp1t","Tp1p","Tp1l"])
+        }
+        return list([])
+    }
+    if family == "M3" {
+        if kind is .Performance {
+            if is_base { return list(["Tf04","Tf09","Tf0A","Tf0B"]) }
+            return list(["Tf04","Tf09","Tf0A","Tf0B","Tf0D","Tf0E","Tf44","Tf49","Tf4A","Tf4B","Tf4D","Tf4E"])
+        }
+        if kind is .Efficiency { return list(["Te05","Te0L","Te0P","Te0S"]) }
+        return list([])
+    }
+    if family == "M4" {
+        if kind is .Performance {
+            if is_base { return list(["Tp01","Tp05","Tp09","Tp0D"]) }
+            return list(["Tp01","Tp05","Tp09","Tp0D","Tp0H","Tp0L","Tp0P","Tp0T","Tp0X","Tp0b","Tp0e","Tp0i"])
+        }
+        if kind is .Efficiency { return list(["Te05","Te0S","Te09","Te0H"]) }
+        return list([])
+    }
+    if family == "M5" {
+        if kind is .Super { return list(["Tp00","Tp04","Tp08","Tp0C","Tp0G","Tp0K"]) }
+        if kind is .Performance {
+            if has_super { return list(["Tp0O","Tp0R","Tp0U","Tp0X","Tp0a","Tp0d","Tp0g","Tp0j","Tp0m","Tp0p","Tp0u","Tp0y"]) }
+            return list(["Tp00","Tp04","Tp08","Tp0C","Tp0G","Tp0K"])
+        }
+        if kind is .Efficiency {
+            if is_base { return list(["Te04","Te08","Te0C","Te0R"]) }
+            return list([])
+        }
+        return list([])
+    }
+    if family == "M6" {
+        if kind is .Super { return list(["Tp07 Tp09","Tp0j Tp0g"]) }
+        if kind is .Performance {
+            if has_super { return list(["Tp0I Tp0E","Tp0L Tp0G","Tp0d Tp05","Tp0m Tp0b"]) }
+            return list(["Tp07 Tp09","Tp0j Tp0g"])
+        }
+        if kind is .Efficiency { return list(["Te07","Te08","Te09","Te0c","Te0h","Te0i"]) }
+        return list([])
+    }
+    list([])
+}
+
+fn gpu_table(family: str) -> Vec<str> {
+    if family == "M1" { return list(["Tg05","Tg0D","Tg0L","Tg0T","Tg0b","Tg0j","Tg0r","Tg0z"]) }
+    if family == "M2" { return list(["Tg0f","Tg0n","Tg0r","Tg0X","Tg0j","Tg1h","Tg1l","Tg2X","Tg2f","Tg3Z"]) }
+    if family == "M3" { return list(["Tf14","Tf18","Tf19","Tf1A","Tf24","Tf28","Tf29","Tf2A","Tg0P","Tg0X","Tg0b","Tg0j"]) }
+    if family == "M4" { return list(["Tg0G","Tg0H","Tg0K","Tg0L","Tg0d","Tg0e","Tg0j","Tg0k"]) }
+    if family == "M5" { return list(["Tg0U","Tg0X","Tg0d","Tg0g","Tg0j","Tg1Y","Tg1c","Tg1g"]) }
+    if family == "M6" { return list(["Tg1e","Tg0d","Tg0c","Tg0b","Tg1c","Tg1d","Tg07","Tg1f","Tg09","Tg0a","Tg1g","Tg1h"]) }
+    list([])
+}
+
+pub fn gpu_keys(available: Vec<str>, family: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in available.view_of() {
+        if key.starts_with("Tg") { out.push(key.clone()) }
+    }
+    for key in gpu_table(family).view_of() {
+        if has_key(available, key) && !has_key(out, key) { out.push(key.clone()) }
+    }
+    out
+}
+
+fn byte_of(key: str, index: u64) -> u8 {
+    if index >= key.len() { return 0u8 }
+    key.byte(index)
+}
+
+fn is_upper_hex(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8)
+}
+
+fn hex_val(b: u8) -> u8 {
+    if b >= 48u8 && b <= 57u8 { return b - 48u8 }
+    if b >= 65u8 && b <= 70u8 { return b - 55u8 }
+    0u8
+}
+
+fn is_digit_byte(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+fn is_lower_alpha(b: u8) -> bool { b >= 97u8 && b <= 122u8 }
+
+fn is_tp_key(key: str) -> bool {
+    key.len() == 4u64 && byte_of(key, 0u64) == 84u8 && byte_of(key, 1u64) == 112u8
+}
+
+fn taken(already: Vec<CoreSlot>, key: str) -> bool {
+    for slot in already.view_of() {
+        for k in slot.keys.view_of() {
+            if k == key { return true }
+        }
+    }
+    false
+}
+
+fn heuristic_cores(kind: CoreKind, count: u64, available: Vec<str>, already: Vec<CoreSlot>) -> Vec<Vec<str>> {
+    let free: Vec<str> = []
+    for k in available.view_of() {
+        if !taken(already, k) { free.push(k.clone()) }
+    }
+    free.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+    let out: Vec<Vec<str>> = []
+    if kind is .Performance {
+        let group_ids: Vec<str> = []
+        let groups: Vec<Vec<str>> = []
+        for key in free.view_of() {
+            if is_tp_key(key) {
+                let a = byte_of(key, 2u64)
+                let b = byte_of(key, 3u64)
+                if is_upper_hex(a) && is_upper_hex(b) {
+                    let bank = hex_val(b) & 252u8
+                    let id = "${a.to_u32()}-${bank.to_u32()}"
+                    let found: Option<u64> = .None
+                    for i in 0..group_ids.len() {
+                        if group_ids[i] == id { found = .Some(i) }
+                    }
+                    match found {
+                        .Some(idx) => groups[idx].push(key.clone())
+                        .None => {
+                            group_ids.push(id)
+                            let g: Vec<str> = [key.clone()]
+                            groups.push(g)
+                        }
+                    }
+                }
+            }
+        }
+        for g in groups.view_of() {
+            if out.len() >= count { break }
+            if g.len() >= 2u64 { out.push([g[1u64].clone()]) }
+        }
+        return out
+    }
+    if kind is .Efficiency {
+        let runs: Vec<Vec<str>> = []
+        let prev_a: u8 = 0u8
+        let prev_b: u8 = 0u8
+        let has_prev: bool = false
+        for key in free.view_of() {
+            if is_tp_key(key) {
+                let a = byte_of(key, 2u64)
+                let b = byte_of(key, 3u64)
+                if is_digit_byte(a) && is_lower_alpha(b) {
+                    let continues = has_prev && prev_a == a && prev_b + 1u8 == b
+                    if continues {
+                        let idx = runs.len() - 1u64
+                        runs[idx].push(key.clone())
+                    } else {
+                        let r: Vec<str> = [key.clone()]
+                        runs.push(r)
+                    }
+                    prev_a = a
+                    prev_b = b
+                    has_prev = true
+                }
+            }
+        }
+        let valid: Vec<Vec<str>> = []
+        for r in runs.view_of() {
+            if r.len() >= 2u64 { valid.push(r.clone()) }
+        }
+        if valid.len() > count {
+            let skip = valid.len() - count
+            let i: u64 = skip
+            while i < valid.len() {
+                out.push([valid[i][1u64].clone()])
+                i += 1u64
+            }
+            return out
+        }
+        if !valid.is_empty() {
+            for r in valid.view_of() { out.push([r[1u64].clone()]) }
+            return out
+        }
+        for key in free.view_of() {
+            if out.len() >= count { break }
+            if key.starts_with("Te") { out.push([key.clone()]) }
+        }
+        return out
+    }
+    out
+}
+
+fn present_keys(spec: str, available: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if spec.contains(" ") {
+        for part in spec.split(" ").view_of() {
+            if has_key(available, part) { out.push(part.clone()) }
+        }
+    } else if has_key(available, spec) {
+        out.push(spec.clone())
+    }
+    out
+}
+
+/// Builds the core list for this machine from the tier labels and core counts `macmon` reports.
+/// Tier index follows the chip table, so a missing sensor key does not shift later cores.
+/// `cpu_index` follows `host_processor_info`, which lists efficiency cores first.
+pub fn build_core_map(brand: str, tiers: Vec<(str, u64)>, available: Vec<str>) -> CoreMap {
+    let family = family_for_brand(brand)
+    let perf_total: u64 = 0u64
+    let has_super: bool = false
+    let e_total: u64 = 0u64
+    let p_total: u64 = 0u64
+    for t in tiers.view_of() {
+        let kind = CoreKind.from_label(t.0)
+        if kind is .Performance {
+            perf_total += t.1
+            p_total += t.1
+        }
+        if kind is .Efficiency { e_total += t.1 }
+        if kind is .Super { has_super = true }
+    }
+    let variant = variant_for_brand(brand, perf_total, base_max_perf(family))
+    let slots: Vec<CoreSlot> = []
+    let used_table: bool = false
+    let used_heuristic: bool = false
+    for t in tiers.view_of() {
+        let kind = CoreKind.from_label(t.0)
+        let count = t.1
+        if count == 0u64 || kind is .Unknown { continue }
+        let base: u64 = match kind {
+            .Efficiency => 0u64
+            .Performance => e_total
+            .Super => e_total + p_total
+            _ => 0u64
+        }
+        let tier_slots: Vec<(u64, Vec<str>)> = []
+        if family != "" {
+            let candidates = table_candidates(family, kind, variant, has_super)
+            for spec in candidates.view_of() {
+                if tier_slots.len() >= count { break }
+                let present = present_keys(spec, available.clone())
+                if !present.is_empty() {
+                    let ti = tier_slots.len()
+                    tier_slots.push((ti, present))
+                }
+            }
+            if !tier_slots.is_empty() { used_table = true }
+        }
+        if tier_slots.is_empty() {
+            let found = heuristic_cores(kind, count, available.clone(), slots.clone())
+            if !found.is_empty() { used_heuristic = true }
+            for keys in found.view_of() {
+                let ti = tier_slots.len()
+                tier_slots.push((ti, keys.clone()))
+            }
+        }
+        for entry in tier_slots.view_of() {
+            let ti = entry.0
+            let keys = entry.1
+            let number: u64 = 1u64
+            for prev in slots.view_of() {
+                if prev.kind == kind { number += 1u64 }
+            }
+            slots.push(CoreSlot {
+                kind,
+                tier_index: ti,
+                number,
+                keys: keys.clone(),
+                cpu_index: (base + ti).to_i32(),
+            })
+        }
+    }
+    let source = if used_table {
+        if family != "" { "table" } else { "table" }
+    } else if used_heuristic { "heuristic" } else { "none" }
+    CoreMap { slots, source, family }
+}
+
+pub fn platform_candidates(brand: str, tiers: Vec<(str, u64)>) -> Vec<str> {
+    let family = family_for_brand(brand)
+    let out: Vec<str> = []
+    if family == "" {
+        out.push("Apple".clone())
+        out.push("All".clone())
+        return out
+    }
+    let perf_total: u64 = 0u64
+    for t in tiers.view_of() {
+        if t.0 == "P" { perf_total += t.1 }
+    }
+    let variant = variant_for_brand(brand, perf_total, base_max_perf(family))
+    let specific = match (family, variant) {
+        ("M1", .Base) => "M1 Base"
+        ("M1", .Ultra) => "M1 Ultra"
+        ("M2", .Base) => "M2 Base"
+        ("M2", .Pro) => "M2 Pro"
+        ("M2", .Max) => "M2 Max"
+        ("M2", .Ultra) => "M2 Ultra"
+        ("M3", .Base) => "M3 Base"
+        ("M3", .Pro) => "M3 Pro"
+        ("M3", .Max) => "M3 Max"
+        ("M3", .Ultra) => "M3 Ultra"
+        ("M4", .Base) => "M4 Base"
+        ("M4", .Pro) => "M4 Pro"
+        ("M4", .Max) => "M4 Max"
+        ("M5", .Base) => "M5 Base"
+        ("M5", .Pro) => "M5 Pro"
+        ("M5", .Max) => "M5 Max"
+        _ => ""
+    }
+    if specific != "" { out.push(specific.clone()) }
+    out.push(family.clone())
+    out.push("Apple".clone())
+    out.push("All".clone())
+    out
+}

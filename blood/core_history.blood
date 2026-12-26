@@ -1,0 +1,39 @@
+namespace kitsara
+
+/// Per-core temperature samples for the Cores tab sparkline (last 90 seconds).
+pub const CORE_HISTORY_LEN: u64 = 90u64
+
+pub struct CoreHistorySample {
+    pub label: str,
+    pub values: Vec<f32>,
+}
+
+pub fn core_history_push(history: Vec<CoreHistorySample>, cores: Vec<CoreReading>) -> Vec<CoreHistorySample> {
+    let out: Vec<CoreHistorySample> = []
+    for core in cores.view_of() {
+        let vals: Vec<f32> = []
+        for entry in history.view_of() {
+            if entry.label == core.label {
+                let start = if entry.values.len() > CORE_HISTORY_LEN - 1u64 { entry.values.len() - (CORE_HISTORY_LEN - 1u64) } else { 0u64 }
+                let i = start
+                while i < entry.values.len() {
+                    vals.push(entry.values[i])
+                    i += 1u64
+                }
+            }
+        }
+        match core.temp_c {
+            .Some(t) => if std.f32.is_finite(t) { vals.push(t) },
+            .None => {}
+        }
+        out.push(CoreHistorySample { label: core.label.clone(), values: vals })
+    }
+    out
+}
+
+pub fn core_history_values(history: Vec<CoreHistorySample>, label: str) -> Vec<f32> {
+    for entry in history.view_of() {
+        if entry.label == label { return entry.values.clone() }
+    }
+    []
+}

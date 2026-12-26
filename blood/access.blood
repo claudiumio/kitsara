@@ -1,0 +1,97 @@
+namespace kitsara
+
+/// Small local ledger of Full Disk Access and per-folder permission outcomes so a
+/// denied folder on macOS is not probed again on every scan.
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+pub struct PermissionFolder {
+    pub path: str,
+    pub state: str,
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+pub struct AccessMemory {
+    pub fda: Option<bool> = Option.None,
+    pub folders: Vec<PermissionFolder> = [],
+    pub updated_at: Option<u64> = Option.None,
+}
+
+pub fn access_file() -> str needs { std.sys.Env } {
+    join_path(app_support_dir(), "permissions.json")
+}
+
+pub fn access_load() -> AccessMemory needs { std.sys.Fs, std.sys.Env } {
+    let path = access_file()
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return AccessMemory {}
+        std.Malformed { .. } => return AccessMemory {}
+    }
+    std.json.decode<AccessMemory>(text) catch { std.json.Bad { .. } => AccessMemory {} }
+}
+
+pub fn access_save(memory: AccessMemory) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let dir = app_support_dir()
+    let _ = std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return false }
+    let path = access_file()
+    let text = std.json.encode(memory)
+    try {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn access_state(memory: AccessMemory, path: str) -> Option<str> {
+    for folder in memory.folders.view_of() {
+        if folder.path == path { return Option<str>.Some(folder.state.clone()) }
+    }
+    Option<str>.None
+}
+
+pub fn access_set(mut memory: AccessMemory, path: str, state: str, now: u64) {
+    let found = false
+    let i = 0u64
+    while i < memory.folders.len() {
+        if memory.folders[i].path == path {
+            found = true
+            if memory.folders[i].state != state {
+                memory.folders[i].state = state.clone()
+                memory.updated_at = Option<u64>.Some(now)
+            }
+        }
+        i += 1u64
+    }
+    if !found {
+        memory.folders.push(PermissionFolder { path: path.clone(), state: state.clone() })
+        memory.updated_at = Option<u64>.Some(now)
+    }
+}
+
+pub fn access_set_fda(mut memory: AccessMemory, granted: bool, now: u64) {
+    let same = match memory.fda {
+        .Some(value) => value == granted
+        .None => false
+    }
+    if !same {
+        memory.fda = Option<bool>.Some(granted)
+        memory.updated_at = Option<u64>.Some(now)
+    }
+}
+
+pub fn access_clear_denied(mut memory: AccessMemory) {
+    let kept: Vec<PermissionFolder> = []
+    for folder in memory.folders.view_of() {
+        if folder.state != "denied" { kept.push(folder.clone()) }
+    }
+    memory.folders = kept
+}
+
+pub fn access_reset(now: u64) -> AccessMemory {
+    AccessMemory {
+        fda: Option<bool>.None,
+        folders: [],
+        updated_at: Option<u64>.Some(now),
+    }
+}
+
+pub fn access_reset_save(now: u64) -> bool needs { std.sys.Fs, std.sys.Env } {
+    access_save(access_reset(now))
+}

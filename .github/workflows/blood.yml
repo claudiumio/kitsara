@@ -1,0 +1,39 @@
+name: Blood
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Uma rodada por ref: a mais nova cancela a anterior.
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  blood:
+    name: Blood (check + testes, Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: blood
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Instalar Blood 0.0.20
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/install-blood.sh
+          sh /tmp/install-blood.sh --version 0.0.20
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Dependências travadas
+        run: blood pkg fetch
+      - name: Wrapper de Clang para Linux
+        run: echo "BLOOD_CC=$PWD/scripts/blood-cc.sh" >> "$GITHUB_ENV"
+      - name: Check
+        run: blood check
+      - name: Testes
+        run: blood test

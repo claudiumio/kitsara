@@ -1,0 +1,21 @@
+Package {
+    name: "kitsara"
+    version: "0.1.0"
+    entry: "kitsara.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+    ]
+    ffi: Ffi {
+        symbols: ["ks_*"]
+        common: Link { include_dirs: ["platform"] }
+        macos: Link {
+            c_sources: ["platform/macos.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "Foundation", "IOKit", "Security"]
+        }
+        linux: Link {
+            c_sources: ["platform/linux.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+        }
+    }
+}

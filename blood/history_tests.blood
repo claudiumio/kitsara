@@ -1,0 +1,60 @@
+namespace kitsara
+
+fn hs(value: f32, at: u64) -> HistorySample {
+    HistorySample { temp_c: value, at }
+}
+
+test "history keeps the newest samples up to the limit" {
+    let h: Vec<HistorySample> = []
+    let i = 0u64
+    while i < 10u64 {
+        h = history_push(h, i.to_f32(), i)
+        i += 1u64
+    }
+    assert h.len() == 10u64
+    assert h[0u64].temp_c == 0.0
+    let full: Vec<HistorySample> = []
+    let k = 0u64
+    while k < HISTORY_LEN + 20u64 {
+        full = history_push(full, k.to_f32(), k)
+        k += 1u64
+    }
+    assert full.len() == HISTORY_LEN
+    assert full[0u64].temp_c == 20.0
+    assert full[HISTORY_LEN - 1u64].temp_c == (HISTORY_LEN + 19u64).to_f32()
+}
+
+test "history drops samples older than three minutes after sleep" {
+    let h: Vec<HistorySample> = []
+    h.push(hs(50.0, 1000u64))
+    h.push(hs(52.0, 1001u64))
+    let at_limit = history_push(h.clone(), 61.0, 1001u64 + HISTORY_SPAN_SECS)
+    assert at_limit.len() == 2u64
+    assert at_limit[0u64].temp_c == 52.0
+    let dropped = history_push(h.clone(), 61.0, 1002u64 + HISTORY_SPAN_SECS)
+    assert dropped.len() == 1u64
+    assert dropped[0u64].temp_c == 61.0
+    let clock_back = history_push(h, 61.0, 500u64)
+    assert clock_back.len() == 1u64
+    assert clock_back[0u64].temp_c == 61.0
+}
+
+test "history stats summarise min, average and max" {
+    assert history_stats([]) is .None
+    let h: Vec<HistorySample> = []
+    h.push(hs(50.0, 1u64))
+    h.push(hs(60.0, 2u64))
+    h.push(hs(55.0, 3u64))
+    match history_stats(h.clone()) {
+        .Some(st) => {
+            assert st.min_c == 50.0
+            assert st.max_c == 60.0
+            assert st.avg_c > 54.9 && st.avg_c < 55.1
+            assert st.samples == 3u64
+        }
+        .None => assert false
+    }
+    let vals = history_values(h)
+    assert vals.len() == 3u64
+    assert vals[1u64] == 60.0
+}

@@ -1,0 +1,158 @@
+namespace kitsara
+
+test "rules classify caches as safe and personal files as protected" {
+    let cache = classify_kind(.ThirdPartyCache, 0u64)
+    match cache {
+        .Some(r) => {
+            assert r.id == "cache.third_party"
+            assert r.risk is .Safe
+        }
+        .None => assert false
+    }
+    let build = classify_kind(.BuildCache, 0u64)
+    match build {
+        .Some(r) => assert r.risk is .Review
+        .None => assert false
+    }
+    let personal = classify_kind(.ProtectedArea, 0u64)
+    match personal {
+        .Some(r) => assert r.risk is .Protected
+        .None => assert false
+    }
+    let recent = classify_kind(.Temp, 0u64)
+    assert recent is .None
+    let old = classify_kind(.Temp, 1u64)
+    match old {
+        .Some(r) => assert r.id == "tmp.user"
+        .None => assert false
+    }
+}
+
+test "protected paths reject system folders and personal areas" {
+    let home = "/Users/ana".clone()
+    let tmp = "/private/var/folders/ab/T".clone()
+    assert is_protected("/System/Library".clone(), home.clone(), tmp.clone())
+    assert is_protected("/Users/ana/Documents/nota.txt".clone(), home.clone(), tmp.clone())
+    assert is_protected("/Users/ana/Library/Keychains/login".clone(), home.clone(), tmp.clone())
+    assert !is_protected("/Users/ana/Library/Caches/com.foo".clone(), home.clone(), tmp.clone())
+    assert !is_protected("/private/var/folders/ab/T/file".clone(), home, tmp)
+}
+
+test "path validation only allows cleanable roots" {
+    let home = "/Users/ana".clone()
+    let tmp = "/tmp".clone()
+    let ok = cleanable_path_shape("/Users/ana/Library/Caches/com.foo".clone(), home.clone(), tmp.clone())
+    assert ok
+    let denied = cleanable_path_shape("/Users/ana/Documents/nota.txt".clone(), home.clone(), tmp.clone())
+    assert !denied
+    let root = cleanable_path_shape("/Users/ana/Library/Caches".clone(), home.clone(), tmp.clone())
+    assert !root
+    let escape = cleanable_path_shape("/Users/ana/Library/Caches/../../Documents/a".clone(), home, tmp)
+    assert !escape
+}
+
+test "cleanup accepts exact caches and project build folders" {
+    let home = "/Users/ana".clone()
+    let tmp = "/tmp".clone()
+    assert cleanable_path_shape("/Users/ana/.npm/_cacache".clone(), home.clone(), tmp.clone())
+    assert cleanable_path_shape("/Users/ana/code/app/node_modules".clone(), home.clone(), tmp.clone())
+    assert cleanable_path_shape("/Users/ana/code/app/target".clone(), home.clone(), tmp.clone())
+    assert cleanable_path_shape("/Users/ana/code/app/.next".clone(), home.clone(), tmp.clone())
+    assert !cleanable_path_shape("/Users/ana/.npm".clone(), home.clone(), tmp.clone())
+    assert !cleanable_path_shape("/Users/ana/code/app/src".clone(), home.clone(), tmp.clone())
+}
+
+test "npm cache target is exact and descendants are rejected" {
+    let home = "/Users/ana".clone()
+    let tmp = "/tmp".clone()
+    assert cleanable_path_shape("/Users/ana/.npm/_cacache".clone(), home.clone(), tmp.clone())
+    assert !cleanable_path_shape("/Users/ana/.npm/_cacache/index-v5/entry".clone(), home, tmp)
+}
+
+test "validation requires a manifest for project folders" {
+    provide { std.sys.MemFs } {
+        let home = "/Users/ana".clone()
+        let tmp = "/tmp".clone()
+        std.sys.Fs.make_dir_all("/Users/ana/code/app/node_modules".clone())?
+        std.sys.Fs.write("/Users/ana/code/app/package.json".clone(), b"{}")?
+        assert validate_clean_path("/Users/ana/code/app/node_modules".clone(), home.clone(), tmp.clone())
+        std.sys.Fs.make_dir_all("/Users/ana/not_a_project/target".clone())?
+        assert !validate_clean_path("/Users/ana/not_a_project/target".clone(), home.clone(), tmp.clone())
+        std.sys.Fs.make_dir_all("/Users/ana/rustapp/target".clone())?
+        std.sys.Fs.write("/Users/ana/rustapp/Cargo.toml".clone(), b"")?
+        assert validate_clean_path("/Users/ana/rustapp/target".clone(), home.clone(), tmp.clone())
+        std.sys.Fs.make_dir_all("/Users/ana/Library/Caches/com.foo".clone())?
+        assert validate_clean_path("/Users/ana/Library/Caches/com.foo".clone(), home, tmp)
+    }
+}
+
+test "local cleanup moves selected items and rejects other paths" {
+    provide { std.sys.MemFs } {
+        let home = "/Users/ana".clone()
+        let tmp = "/tmp".clone()
+        let trash = "/Users/ana/.Trash".clone()
+        std.sys.Fs.make_dir_all("/Users/ana/Library/Caches/com.foo".clone())?
+        std.sys.Fs.write("/Users/ana/Library/Caches/com.foo/data.bin".clone(), b"12345678")?
+        std.sys.Fs.make_dir_all(trash.clone())?
+        let item = StorageItem {
+            id: "/Users/ana/Library/Caches/com.foo".clone(),
+            path: "/Users/ana/Library/Caches/com.foo".clone(),
+            display_path: "~/Library/Caches/com.foo".clone(),
+            name: "com.foo".clone(),
+            kind: "third_party_cache".clone(),
+            size_bytes: 8u64,
+            modified_at: 1u64,
+            rule_id: "cache.third_party".clone(),
+            category: "App caches".clone(),
+            risk: .Safe,
+            owner: Option<str>.Some("com.foo".clone()),
+            reason: "cache".clone(),
+            large: false,
+            selectable: true,
+        }
+        let scan = StorageScan {
+            scanned_at: 1u64, duration_ms: 0u64, disk_total: 0u64, disk_free: 0u64,
+            items: [item], safe_bytes: 8u64, review_bytes: 0u64, protected_bytes: 0u64,
+            large_bytes: 0u64, warnings: [],
+        }
+        let (out, next) = clean_selected_into(scan.clone(), ["/Users/ana/Library/Caches/com.foo".clone()], home.clone(), tmp.clone(), trash.clone())
+        assert out.moved == 1u64 && out.failed == 0u64 && out.moved_bytes == 8u64
+        assert !out.audit_failed
+        assert next.items.is_empty()
+        assert std.sys.Fs.exists("/Users/ana/.Trash/com.foo".clone())?
+        let (none_out, still) = clean_selected_into(scan, ["/Users/ana/Library/Caches/other".clone()], home, tmp, trash)
+        assert none_out.moved == 0u64 && none_out.failed == 0u64
+        assert still.items.len() == 1u64
+    }
+}
+
+test "allowed roots accept build-named folders without project manifests" {
+    provide { std.sys.MemFs } {
+        let home = "/Users/ana".clone()
+        let tmp = "/tmp".clone()
+        std.sys.Fs.make_dir_all("/tmp/target".clone())?
+        assert validate_clean_path("/tmp/target".clone(), home.clone(), tmp.clone())
+        let hidden = "/Users/ana/.vscode/extensions/ext/node_modules"
+        std.sys.Fs.make_dir_all(hidden.clone())?
+        std.sys.Fs.write("/Users/ana/.vscode/extensions/ext/package.json".clone(), b"{}")?
+        assert !validate_clean_path(hidden.clone(), home, tmp)
+    }
+}
+
+test "unique destination skips real and broken symlink collisions" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.SystemProcess } {
+        let base = if std.os.target() is .MacOs { "/Users/Shared".clone() } else { "/tmp".clone() }
+        let t = std.r#test.TempDir.new_in(base, "kitsara-unique")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let trash = join_path(t.path(), ".Trash".clone())
+        std.sys.Fs.make_dir_all(trash.clone())?
+        std.sys.Fs.write(join_path(trash.clone(), "same".clone()), b"x")?
+        let cmd = std.sys.command("/bin/ln")
+        std.sys.arg(mut cmd, "-s")
+        std.sys.arg(mut cmd, join_path(t.path(), "missing".clone()))
+        std.sys.arg(mut cmd, join_path(trash.clone(), "same 2".clone()))
+        let out = std.sys.Process.run_status(cmd)?
+        assert !out.timed_out && out.status is std.sys.Exit.Code { code: 0u8 }
+        assert unique_dest(trash.clone(), "same".clone()) == join_path(trash, "same 3".clone())
+    }
+}
