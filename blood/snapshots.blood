@@ -1,0 +1,51 @@
+namespace kitsara
+
+/// Local APFS snapshots reported by `tmutil`, read-only. Snapshot deletion is not
+/// offered here; it requires explicit user action in Disk Utility or Time Machine.
+pub struct SnapshotInfo {
+    pub name: str,
+    pub date: Option<str>,
+}
+
+const SNAP_PREFIX: str = "com.apple.TimeMachine."
+const SNAP_SUFFIX: str = ".local"
+
+pub fn parse_snapshots(text: str) -> Vec<SnapshotInfo> {
+    let out: Vec<SnapshotInfo> = []
+    for raw in std.text.split(text, "\n").view_of() {
+        let name = std.text.trim(raw.clone())
+        if !name.contains(SNAP_PREFIX) || !name.ends_with(SNAP_SUFFIX) { continue }
+        let dup: bool = false
+        for s in out.view_of() {
+            if s.name == name { dup = true }
+        }
+        if dup { continue }
+        let start = SNAP_PREFIX.len
+        let end = name.len - SNAP_SUFFIX.len
+        let date: Option<str> = if end >= start + 10u64 {
+            let stamp = ""
+            let k = start
+            while k < start + 10u64 {
+                let seg = name[k..k + 1u64].clone()
+                if seg == "-" { stamp.push(".") } else { stamp.push(seg) }
+                k += 1u64
+            }
+            Option<str>.Some(stamp)
+        } else {
+            Option<str>.None
+        }
+        out.push(SnapshotInfo { name: name.clone(), date })
+    }
+    out
+}
+
+pub fn list_snapshots() -> Vec<SnapshotInfo> needs { std.sys.Process } {
+    if !(std.os.target() is .MacOs) { return [] }
+    let cmd = std.sys.command("tmutil")
+    std.sys.arg(mut cmd, "listlocalsnapshots")
+    std.sys.arg(mut cmd, "/")
+    std.sys.timeout(mut cmd, 2000000000u64)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return [] }
+    if out.timed_out { return [] }
+    parse_snapshots(out.stdout)
+}

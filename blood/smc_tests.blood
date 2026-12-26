@@ -1,0 +1,120 @@
+namespace kitsara
+
+fn temp_or(v: Option<f32>, d: f32) -> f32 {
+    match v {
+        .Some(x) => x
+        .None => d
+    }
+}
+
+test "SMC encodings decode like the Rust reader" {
+    assert encoding_for(FLOAT_TYPE, 4u32) is .Some(.Float32)
+    assert encoding_for(SP78_TYPE, 2u32) is .Some(.Sp78)
+    assert encoding_for(IOFT_TYPE, 8u32) is .Some(.Ioft)
+    assert encoding_for(FLOAT_TYPE, 2u32) is .None
+
+    let f_bytes: [u8; 4] = [0u8, 0u8, 125u8, 66u8]
+    assert temp_or(decode_temp(.Float32, f_bytes), -999.0) == 63.25
+    assert decode_temp(.Float32, [0u8, 1u8]) is .None
+
+    let sp_pos: [u8; 2] = [42u8, 128u8]
+    assert temp_or(decode_temp(.Sp78, sp_pos), -999.0) == 42.5
+    let sp_neg: [u8; 2] = [250u8, 192u8]
+    assert temp_or(decode_temp(.Sp78, sp_neg), -999.0) == -5.25
+
+    let ioft_pos: [u8; 8] = [0u8, 128u8, 37u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert temp_or(decode_temp(.Ioft, ioft_pos), -999.0) == 37.5
+
+    let ioft_neg: [u8; 8] = [0u8; 8]
+    let raw: u64 = std.u64.wrapping_sub(0u64, 104202u64)
+    std.bytes.store_u64_le_slice(mut ioft_neg, 0u64, raw)
+    match decode_temp(.Ioft, ioft_neg) {
+        .Some(v) => {
+            assert v < 0.0
+            assert !is_plausible(v)
+        }
+        .None => assert false
+    }
+    assert decode_temp(.Ioft, [0u8; 4]) is .None
+    assert is_plausible(58.4)
+    assert is_plausible(125.0)
+    assert !is_plausible(10.0)
+    assert !is_plausible(0.0)
+    assert !is_plausible(-1.59)
+    assert !is_plausible(127.0)
+    assert !is_plausible(150.0)
+}
+
+test "scalar SMC encodings decode fans and power" {
+    match decode_numeric(FPE2_TYPE, [0u8, 0u8]) {
+        .Some(v) => assert v == 0.0
+        .None => assert false
+    }
+    match decode_numeric(FPE2_TYPE, [0x04u8, 0x60u8]) {
+        .Some(v) => assert v == 280.0
+        .None => assert false
+    }
+    match decode_numeric(UI8_TYPE, [85u8]) {
+        .Some(v) => assert v == 85.0
+        .None => assert false
+    }
+    match decode_numeric(UI16_TYPE, [0x01u8, 0x00u8]) {
+        .Some(v) => assert v == 256.0
+        .None => assert false
+    }
+    match decode_numeric(UI32_TYPE, [0x00u8, 0x01u8, 0u8, 0u8]) {
+        .Some(v) => assert v == 65536.0
+        .None => assert false
+    }
+    match decode_numeric(FLOAT_TYPE, [0u8, 0u8, 0x20u8, 0x41u8]) {
+        .Some(v) => assert v == 10.0
+        .None => assert false
+    }
+    match decode_numeric(IOFT_TYPE, [0u8, 0u8, 0x01u8, 0u8, 0u8, 0u8, 0u8, 0u8]) {
+        .Some(v) => assert v == 1.0
+        .None => assert false
+    }
+    match decode_numeric(0x74657374u32, [1u8, 2u8, 3u8, 4u8]) {
+        .Some(_) => assert false
+        .None => assert true
+    }
+}
+
+test "only four-character T keys are temperatures" {
+    assert is_temperature_key("Tp01")
+    assert !is_temperature_key("F0Ac")
+    assert !is_temperature_key("Tp0")
+    assert !is_temperature_key("Tp0-")
+    for excluded in ["Ta00", "Ta04", "Ta0b", "Ta0V", "TUVS", "TVV0", "TVN0", "TVNS", "TVMN", "TVNN"] {
+        assert is_non_temp_t_key(excluded)
+    }
+    for kept in ["Ta0p", "TaLP", "Tp01", "TG0B", "Te05", "Tg0f", "TUVR"] {
+        assert !is_non_temp_t_key(kept)
+    }
+}
+
+test "key names round trip" {
+    let code = key_code4(84u8, 112u8, 48u8, 57u8)
+    assert code == 1416638521u32
+    assert key_name(code) == "Tp09"
+}
+
+fn spike_tick(v: f32) -> Vec<SmcValue> {
+    [SmcValue { code: 0x54703031u32, temp_c: v }]
+}
+
+test "spike filter suppresses a one-tick glitch and confirms real steps" {
+    let f0 = spike_filter_new()
+    let (a, f1) = spike_filter_apply(move f0, spike_tick(45.0), 1000u64)
+    assert a.len() == 1u64 && a[0u64].1 == 45.0
+    let (b, f2) = spike_filter_apply(move f1, spike_tick(118.0), 1000u64)
+    assert b[0u64].1 == 45.0
+    let (c, f3) = spike_filter_apply(move f2, spike_tick(46.0), 1000u64)
+    assert c[0u64].1 == 46.0
+    let (d, f4) = spike_filter_apply(move f3, spike_tick(95.0), 1000u64)
+    assert d[0u64].1 == 46.0
+    let (e, f5) = spike_filter_apply(move f4, spike_tick(96.0), 1000u64)
+    assert e[0u64].1 == 96.0
+    let (g, _) = spike_filter_apply(move f5, spike_tick(35.0), 10000u64)
+    assert g[0u64].1 == 35.0
+}

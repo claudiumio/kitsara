@@ -1,0 +1,357 @@
+namespace kitsara
+
+pub const DEFAULT_ACCENT: str = "#f04b2f"
+pub const DEFAULT_THERMAL_NORMAL: str = "#63c999"
+pub const DEFAULT_THERMAL_ATENCAO: str = "#e3b152"
+pub const DEFAULT_THERMAL_QUENTE: str = "#f08a4b"
+pub const DEFAULT_THERMAL_CRITICO: str = "#ff533d"
+pub const STORAGE_SETTINGS_FILE: str = "storage-settings.json"
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+pub struct ThermalColors {
+    pub normal: str = "#63c999"
+    pub atencao: str = "#e3b152"
+    pub quente: str = "#f08a4b"
+    pub critico: str = "#ff533d"
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+pub struct AppearanceSettings {
+    pub accent: str = "#f04b2f"
+    pub thermal: ThermalColors = ThermalColors { normal: "#63c999", atencao: "#e3b152", quente: "#f08a4b", critico: "#ff533d" }
+    pub font: str = "editorial"
+    pub motion: bool = true
+    pub ambient: bool = true
+    pub ambient_reactive: bool = true
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+pub struct BlockLayout {
+    pub id: str = "hero"
+    pub visible: bool = true
+    pub width: str = "full"
+    pub size: str = "md"
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+pub struct OverviewSettings {
+    pub customize: bool = false
+    pub blocks: Vec<BlockLayout> = []
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json, Copy)
+pub struct TraySettings {
+    pub show_temperature: bool = true
+    pub show_fox: bool = true
+    pub animate_fox: bool = true
+    pub reactive_fox: bool = true
+    pub reactive_temperature: bool = false
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+pub struct Settings {
+    pub appearance: AppearanceSettings = AppearanceSettings { accent: "#f04b2f", thermal: ThermalColors { normal: "#63c999", atencao: "#e3b152", quente: "#f08a4b", critico: "#ff533d" }, font: "editorial", motion: true, ambient: true, ambient_reactive: true }
+    pub overview: OverviewSettings = OverviewSettings { customize: false, blocks: [] }
+    pub tray: TraySettings = TraySettings { show_temperature: true, show_fox: true, animate_fox: true, reactive_fox: true, reactive_temperature: false }
+    pub contributor: bool = false
+    pub automatic_cleanup: bool = false
+    pub ai_explanations: bool = true
+    pub last_automatic_run: Option<u64> = Option.None
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+struct Presence {
+    pub appearance: Option<AppearanceSettings> = Option.None
+    pub overview: Option<OverviewSettings> = Option.None
+    pub tray: Option<TraySettings> = Option.None
+    pub contributor: Option<bool> = Option.None
+    pub automatic_cleanup: Option<bool> = Option.None
+    pub ai_explanations: Option<bool> = Option.None
+    pub last_automatic_run: Option<u64> = Option.None
+    pub show_temperature: Option<bool> = Option.None
+    pub reactive_color: Option<bool> = Option.None
+}
+
+@derive(Copy) pub struct StorageSettings {
+    pub automatic_cleanup: bool,
+    pub ai_explanations: bool,
+    pub last_automatic_run: Option<u64>,
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json, Copy)
+struct StorageSettingsPresence {
+    pub automatic_cleanup: Option<bool> = Option.None,
+    pub ai_explanations: Option<bool> = Option.None,
+    pub last_automatic_run: Option<u64> = Option.None,
+}
+
+pub fn default_blocks() -> Vec<BlockLayout> {
+    [
+        BlockLayout { id: "hero", visible: true, width: "half", size: "md" },
+        BlockLayout { id: "chart", visible: true, width: "half", size: "md" },
+        BlockLayout { id: "metrics", visible: true, width: "full", size: "md" },
+        BlockLayout { id: "processes", visible: true, width: "full", size: "md" },
+    ]
+}
+
+pub fn block_id_valid(id: str) -> bool {
+    id == "hero" || id == "chart" || id == "metrics" || id == "processes"
+}
+
+pub fn block_size_valid(size: str) -> bool {
+    size == "sm" || size == "md" || size == "lg"
+}
+
+pub fn block_can_half(id: str) -> bool {
+    id == "hero" || id == "chart"
+}
+
+pub fn block_label(id: str) -> str {
+    match id {
+        "hero" => "Temperature"
+        "chart" => "History chart"
+        "metrics" => "Key metrics"
+        "processes" => "Top processes"
+        _ => "Block"
+    }
+}
+
+pub fn hex_valid(value: str) -> bool {
+    if value.len() != 7u64 || value.byte(0u64) != 35u8 { return false }
+    let i: u64 = 1u64
+    while i < 7u64 {
+        let b = value.byte(i)
+        let digit = b >= 48u8 && b <= 57u8
+        let lower = b >= 97u8 && b <= 102u8
+        let upper = b >= 65u8 && b <= 70u8
+        if !(digit || lower || upper) { return false }
+        i += 1u64
+    }
+    true
+}
+
+pub fn hex_or(value: str, fallback: str) -> str {
+    if hex_valid(value) { std.text.lower(value) } else { fallback.clone() }
+}
+
+fn normalize_blocks(stored: Vec<BlockLayout>) -> Vec<BlockLayout> {
+    let out: Vec<BlockLayout> = []
+    for entry in stored.view_of() {
+        if !block_id_valid(entry.id.clone()) { continue }
+        let seen: bool = false
+        for existing in out.view_of() {
+            if existing.id == entry.id { seen = true }
+        }
+        if seen { continue }
+        let size = if block_size_valid(entry.size.clone()) { entry.size.clone() } else { "md".clone() }
+        let width = if block_can_half(entry.id.clone()) && entry.width == "half" { "half".clone() } else { "full".clone() }
+        out.push(BlockLayout { id: entry.id.clone(), visible: entry.visible, width, size })
+    }
+    if out.is_empty() { return default_blocks() }
+    for fallback in default_blocks().view_of() {
+        let seen: bool = false
+        for existing in out.view_of() {
+            if existing.id == fallback.id { seen = true }
+        }
+        if !seen { out.push(fallback.clone()) }
+    }
+    out
+}
+
+pub fn settings_normalize(raw: Settings) -> Settings {
+    let font = if raw.appearance.font == "modern" || raw.appearance.font == "technical" { raw.appearance.font.clone() } else { "editorial".clone() }
+    Settings {
+        appearance: AppearanceSettings {
+            accent: hex_or(raw.appearance.accent.clone(), DEFAULT_ACCENT.clone()),
+            thermal: ThermalColors {
+                normal: hex_or(raw.appearance.thermal.normal.clone(), DEFAULT_THERMAL_NORMAL.clone()),
+                atencao: hex_or(raw.appearance.thermal.atencao.clone(), DEFAULT_THERMAL_ATENCAO.clone()),
+                quente: hex_or(raw.appearance.thermal.quente.clone(), DEFAULT_THERMAL_QUENTE.clone()),
+                critico: hex_or(raw.appearance.thermal.critico.clone(), DEFAULT_THERMAL_CRITICO.clone()),
+            },
+            font,
+            motion: raw.appearance.motion,
+            ambient: raw.appearance.ambient,
+            ambient_reactive: raw.appearance.ambient_reactive,
+        },
+        overview: OverviewSettings {
+            customize: raw.overview.customize,
+            blocks: normalize_blocks(raw.overview.blocks.clone()),
+        },
+        tray: raw.tray,
+        contributor: raw.contributor,
+        automatic_cleanup: raw.automatic_cleanup,
+        ai_explanations: raw.ai_explanations,
+        last_automatic_run: raw.last_automatic_run,
+    }
+}
+
+pub fn settings_default() -> Settings {
+    settings_normalize(Settings {
+        appearance: AppearanceSettings { accent: "#f04b2f", thermal: ThermalColors { normal: "#63c999", atencao: "#e3b152", quente: "#f08a4b", critico: "#ff533d" }, font: "editorial", motion: true, ambient: true, ambient_reactive: true },
+        overview: OverviewSettings { customize: false, blocks: default_blocks() },
+        tray: TraySettings { show_temperature: true, show_fox: true, animate_fox: true, reactive_fox: true, reactive_temperature: false },
+        contributor: false,
+        automatic_cleanup: false,
+        ai_explanations: true,
+        last_automatic_run: Option.None,
+    })
+}
+
+pub fn now_seconds() -> u64 needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    if ns <= 0i64 { return 0u64 }
+    (ns / 1000000000i64).to_u64()
+}
+
+pub const APP_IDENTIFIER: str = "br.com.claudio.kitsara"
+
+pub fn app_support_dir() -> str needs { std.sys.Env } {
+    let home = match std.sys.home_dir() {
+        .Some(h) => h
+        .None => "/"
+    }
+    if std.os.target() is .MacOs {
+        "${home}/Library/Application Support/${APP_IDENTIFIER}"
+    } else {
+        let base = std.os.env("XDG_CONFIG_HOME") catch { std.NotFound { .. } => "${home}/.config".clone() }
+        if base == "" || !base.starts_with("/") { join_path("${home}/.config".clone(), APP_IDENTIFIER.clone()) } else { join_path(base, APP_IDENTIFIER.clone()) }
+    }
+}
+
+pub fn app_data_dir() -> str needs { std.sys.Env } {
+    let home = match std.sys.home_dir() {
+        .Some(h) => h
+        .None => "/"
+    }
+    if std.os.target() is .MacOs {
+        "${home}/Library/Application Support/${APP_IDENTIFIER}"
+    } else {
+        let base = std.os.env("XDG_DATA_HOME") catch { std.NotFound { .. } => "${home}/.local/share".clone() }
+        if base == "" || !base.starts_with("/") { join_path("${home}/.local/share".clone(), APP_IDENTIFIER.clone()) } else { join_path(base, APP_IDENTIFIER.clone()) }
+    }
+}
+
+fn settings_dir() -> str needs { std.sys.Env } {
+    app_support_dir()
+}
+
+fn settings_file() -> str needs { std.sys.Env } {
+    join_path(settings_dir(), "settings.json")
+}
+
+fn storage_settings_file() -> str needs { std.sys.Env } {
+    join_path(settings_dir(), STORAGE_SETTINGS_FILE.clone())
+}
+
+fn settings_from_text(text: str) -> Settings {
+    let presence = std.json.decode<Presence>(text.clone()) catch { std.json.Bad { .. } => return settings_default() }
+    let defaults = settings_default()
+    let mut_appearance = defaults.appearance
+    let mut_overview = defaults.overview
+    let mut_tray = defaults.tray
+    let mut_raw = Settings {
+        appearance: mut_appearance,
+        overview: mut_overview,
+        tray: mut_tray,
+        contributor: defaults.contributor,
+        automatic_cleanup: defaults.automatic_cleanup,
+        ai_explanations: defaults.ai_explanations,
+        last_automatic_run: defaults.last_automatic_run,
+    }
+    match presence.appearance {
+        .Some(a) => { mut_raw.appearance = a }
+        .None => {}
+    }
+    match presence.overview {
+        .Some(o) => { mut_raw.overview = o }
+        .None => {}
+    }
+    match presence.tray {
+        .Some(t) => { mut_raw.tray = t }
+        .None => {
+            match presence.show_temperature {
+                .Some(v) => { mut_raw.tray.show_temperature = v }
+                .None => {}
+            }
+            match presence.reactive_color {
+                .Some(v) => { mut_raw.tray.reactive_temperature = v }
+                .None => {}
+            }
+        }
+    }
+    match presence.contributor {
+        .Some(v) => { mut_raw.contributor = v }
+        .None => {}
+    }
+    match presence.automatic_cleanup {
+        .Some(v) => { mut_raw.automatic_cleanup = v }
+        .None => {}
+    }
+    match presence.ai_explanations {
+        .Some(v) => { mut_raw.ai_explanations = v }
+        .None => {}
+    }
+    match presence.last_automatic_run {
+        .Some(v) => { mut_raw.last_automatic_run = Option<u64>.Some(v) }
+        .None => {}
+    }
+    settings_normalize(mut_raw)
+}
+
+fn storage_settings_load() -> Option<StorageSettings> needs { std.sys.Fs, std.sys.Env } {
+    let path = storage_settings_file()
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return Option<StorageSettings>.None, std.Malformed { .. } => return Option<StorageSettings>.None }
+    let raw = std.json.decode<StorageSettingsPresence>(text) catch { std.json.Bad { .. } => return Option<StorageSettings>.None }
+    Option<StorageSettings>.Some(StorageSettings {
+        automatic_cleanup: match raw.automatic_cleanup { .Some(v) => v, .None => false },
+        ai_explanations: match raw.ai_explanations { .Some(v) => v, .None => true },
+        last_automatic_run: raw.last_automatic_run,
+    })
+}
+
+pub fn settings_load() -> Settings needs { std.sys.Fs, std.sys.Env } {
+    let path = settings_file()
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+    let loaded = if text == "" { settings_default() } else { settings_from_text(text) }
+    match storage_settings_load() {
+        .Some(st) => {
+            loaded.automatic_cleanup = st.automatic_cleanup
+            loaded.ai_explanations = st.ai_explanations
+            loaded.last_automatic_run = st.last_automatic_run
+        }
+        .None => {}
+    }
+    settings_normalize(loaded)
+}
+
+fn write_text(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let ok = try {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    ok
+}
+
+pub fn settings_save(s: Settings) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let dir = settings_dir()
+    let _ = std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return false }
+    let normalized = settings_normalize(s)
+    let app_text = std.json.encode(Settings {
+        appearance: normalized.appearance.clone(),
+        overview: normalized.overview.clone(),
+        tray: normalized.tray,
+        contributor: normalized.contributor,
+        automatic_cleanup: normalized.automatic_cleanup,
+        ai_explanations: normalized.ai_explanations,
+        last_automatic_run: normalized.last_automatic_run,
+    })
+    let storage_text = std.json.encode(StorageSettingsPresence {
+        automatic_cleanup: Option<bool>.Some(normalized.automatic_cleanup),
+        ai_explanations: Option<bool>.Some(normalized.ai_explanations),
+        last_automatic_run: normalized.last_automatic_run,
+    })
+    let app_ok = write_text(settings_file(), app_text)
+    let store_ok = write_text(storage_settings_file(), storage_text)
+    app_ok && store_ok
+}

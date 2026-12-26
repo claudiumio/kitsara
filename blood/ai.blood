@@ -1,0 +1,232 @@
+namespace kitsara
+
+// Optional local explanations. The helper receives metadata only and can never
+// change risk, selection or paths; any failure falls back to the built-in rules.
+const AI_MAX_ITEMS: u64 = 50u64
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+struct AiRequest {
+    pub items: Vec<AiRequestItem>,
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+struct AiRequestItem {
+    pub id: str,
+    pub name: str,
+    pub kind: str,
+    pub size_bytes: u64,
+    pub age_days: u64,
+    pub folder: str,
+    pub category: str,
+    pub rule_id: str,
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+pub struct AiExplanation {
+    pub id: str,
+    pub explanation: str,
+    pub owner: Option<str> = Option.None,
+    pub confidence: Option<f64> = Option.None,
+}
+
+@std.Json(rename_all: "camelCase") @derive(std.Json)
+pub struct AiHelperOutput {
+    pub available: bool,
+    pub label: Option<str> = Option.None,
+    pub detail: Option<str> = Option.None,
+    pub items: Vec<AiExplanation> = [],
+}
+
+fn take_chars(value: str, max_chars: u64) -> str {
+    let out = ""
+    let count = 0u64
+    for ch in value.chars() {
+        if count >= max_chars { break }
+        out.push_char(std.text.Char(ch))
+        count += 1u64
+    }
+    out
+}
+
+fn apply_explanation(mut scan: StorageScan, explanation: AiExplanation) -> bool {
+    let trimmed = std.text.trim(explanation.explanation.clone())
+    if trimmed == "" { return false }
+    let short = take_chars(trimmed, 240u64)
+    let confidence: f64 = match explanation.confidence {
+        .Some(value) => if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value }
+        .None => 0.5
+    }
+    let owner_value: Option<str> = match explanation.owner {
+        .Some(value) => {
+            let owner = std.text.trim(value)
+            if owner == "" { Option<str>.None } else { Option<str>.Some(take_chars(owner, 80u64)) }
+        }
+        .None => Option<str>.None
+    }
+    let applied = false
+    let i = 0u64
+    while i < scan.review_items.len() {
+        if scan.review_items[i].id == explanation.id {
+            scan.review_items[i].ai_explanation = Option<str>.Some(short.clone())
+            scan.review_items[i].ai_confidence = Option<f32>.Some(confidence.to_f32())
+            match scan.review_items[i].owner {
+                .None => scan.review_items[i].owner = owner_value.clone()
+                _ => {}
+            }
+            applied = true
+        }
+        i += 1u64
+    }
+    let j = 0u64
+    while j < scan.large_items.len() {
+        if scan.large_items[j].id == explanation.id {
+            scan.large_items[j].ai_explanation = Option<str>.Some(short.clone())
+            scan.large_items[j].ai_confidence = Option<f32>.Some(confidence.to_f32())
+            match scan.large_items[j].owner {
+                .None => scan.large_items[j].owner = owner_value.clone()
+                _ => {}
+            }
+            applied = true
+        }
+        j += 1u64
+    }
+    let k = 0u64
+    while k < scan.items.len() {
+        if scan.items[k].id == explanation.id {
+            scan.items[k].ai_explanation = Option<str>.Some(short.clone())
+            scan.items[k].ai_confidence = Option<f32>.Some(confidence.to_f32())
+            match scan.items[k].owner {
+                .None => scan.items[k].owner = owner_value.clone()
+                _ => {}
+            }
+        }
+        k += 1u64
+    }
+    applied
+}
+
+pub fn apply_ai_output(mut scan: StorageScan, text: str) -> Result<AiStatus, str> {
+    let decoded: AiHelperOutput = std.json.decode<AiHelperOutput>(text) catch {
+        std.json.Bad { .. } => return std.Result.Err { error: "On-device AI returned an unreadable answer.".clone() }
+    }
+    if !decoded.available {
+        let detail = match decoded.detail {
+            .Some(value) => value
+            .None => "On-device AI is unavailable.".clone()
+        }
+        return std.Result.Ok { value: rules_only_ai(Option<str>.Some(detail)) }
+    }
+    for explanation in decoded.items.view_of() {
+        let _ = apply_explanation(mut scan, explanation.clone())
+    }
+    let label = match decoded.label {
+        .Some(value) => value
+        .None => "On-device AI".clone()
+    }
+    std.Result.Ok { value: AiStatus { available: true, label, detail: decoded.detail } }
+}
+
+fn helper_path() -> Option<str> needs { Platform } {
+    let buf: [u8; 1024] = [0u8; 1024]
+    let n = Platform.ks_ai_helper_path(mut buf)
+    if n <= 0i32 { return Option<str>.None }
+    Option<str>.Some(std.text.from_utf8_slice(buf[0..n.to_u64()]) catch { std.Malformed { .. } => return Option<str>.None })
+}
+
+fn run_helper(helper: str, input: str) -> Result<str, str> needs { std.sys.Process } {
+    let cmd = std.sys.command(helper.clone())
+    std.sys.timeout(mut cmd, 10_000_000_000u64)
+    let child = try { std.sys.spawn_stdin(cmd)? } catch {
+        std.sys.IoError { .. } => return std.Result.Err { error: "On-device AI helper could not start.".clone() }
+    }
+    let wrote = true
+    try {
+        std.sys.PipeChild.write_all(mut child, std.bytes.of_str(input))?
+    } catch { std.sys.IoError { .. } => { wrote = false } }
+    if !wrote {
+        std.sys.PipeChild.abort(move child)
+        return std.Result.Err { error: "On-device AI helper could not start.".clone() }
+    }
+    std.sys.PipeChild.close_stdin(mut child)
+    let collected = std.bytes.Bytes.new()
+    let read_failed = false
+    let timed_out = false
+    let reading = true
+    while reading {
+        let step = try {
+            std.sys.PipeChild.read_some(mut child, mut collected)?
+        } catch {
+            std.sys.IoError { kind } => {
+                read_failed = true
+                if kind is std.sys.IoKind.TimedOut { timed_out = true }
+                0u64
+            }
+        }
+        if read_failed || step == 0u64 { reading = false }
+    }
+    if read_failed {
+        std.sys.PipeChild.abort(move child)
+        if timed_out { return std.Result.Err { error: "On-device AI timed out; using rules only.".clone() } }
+        return std.Result.Err { error: "On-device AI helper failed.".clone() }
+    }
+    let _closed = try { std.sys.PipeChild.close(move child)?; true } catch {
+        std.sys.IoError { .. } => return std.Result.Err { error: "On-device AI helper failed.".clone() }
+    }
+    let text = std.bytes.Bytes.to_str(collected) catch {
+        std.Malformed { .. } => return std.Result.Err { error: "On-device AI returned an unreadable answer.".clone() }
+    }
+    std.Result.Ok { value: text }
+}
+
+fn build_request(scan: StorageScan, now: u64) -> Vec<AiRequestItem> {
+    let items: Vec<AiRequestItem> = []
+    for item in scan.review_items.view_of() {
+        if items.len() >= AI_MAX_ITEMS { break }
+        if item.ai_explanation is .None {
+            items.push(request_item(item, now))
+        }
+    }
+    for item in scan.large_items.view_of() {
+        if items.len() >= AI_MAX_ITEMS { break }
+        if item.ai_explanation is .None {
+            items.push(request_item(item, now))
+        }
+    }
+    items
+}
+
+fn request_item(item: StorageItem, now: u64) -> AiRequestItem {
+    let age_days = if item.modified_at == 0u64 || now <= item.modified_at { 0u64 } else { (now - item.modified_at) / DAY_SECS }
+    let kind = if item.kind == "" { "item".clone() } else { item.kind.clone() }
+    AiRequestItem {
+        id: item.id.clone(),
+        name: item.name.clone(),
+        kind,
+        size_bytes: item.size_bytes,
+        age_days,
+        folder: parent_of(item.path.clone()),
+        category: item.category.clone(),
+        rule_id: item.rule_id.clone(),
+    }
+}
+
+pub fn ai_enrich(mut scan: StorageScan, enabled: bool, now: u64) -> AiStatus needs { std.sys.Process, Platform } {
+    if !enabled { return rules_only_ai(Option<str>.Some("AI explanations are off.".clone())) }
+    let helper = match helper_path() {
+        .Some(value) => value
+        .None => return rules_only_ai(Option<str>.Some("On-device AI is not available in this build.".clone()))
+    }
+    let request_items = build_request(scan.clone(), now)
+    if request_items.is_empty() {
+        return rules_only_ai(Option<str>.Some("No items needed explanations.".clone()))
+    }
+    let payload = std.json.encode(AiRequest { items: request_items })
+    let output = match run_helper(helper, payload) {
+        std.Result.Ok { value } => value
+        std.Result.Err { error } => return rules_only_ai(Option<str>.Some(error))
+    }
+    match apply_ai_output(mut scan, output) {
+        std.Result.Ok { value } => value
+        std.Result.Err { error } => rules_only_ai(Option<str>.Some(error))
+    }
+}

@@ -1,0 +1,1306 @@
+namespace kitsara
+
+fn card_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: 12.0,
+        pad: ui.Insets.all(12.0), clip_children: true,
+    })
+}
+
+fn cell_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(t.bg), border: .Some(t.border), border_w: 1.0, radius: 8.0,
+        pad: ui.Insets.all(10.0),
+    })
+}
+
+fn list_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(t.bg), border: .Some(t.border), border_w: 1.0, radius: 10.0 })
+}
+
+fn kicker_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.muted) })
+}
+
+fn title_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+}
+
+fn sub_title_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+}
+
+fn body_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(t.text) })
+}
+
+fn muted_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+}
+
+fn small_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+}
+
+fn mono_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MONO), color: .Some(t.subtle) })
+}
+
+fn faint_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.subtle) })
+}
+
+fn active_tab_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme, accent: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text), radius: 8.0,
+        pad: ui.Insets.xy(10.0, 6.0), bg: .Some(t.border), border: .Some(accent), border_w: 1.0,
+    })
+}
+
+fn idle_tab_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(t.muted), radius: 8.0,
+        pad: ui.Insets.xy(10.0, 6.0), bg: .Some(ui.Color.clear()),
+    })
+}
+
+fn field_style<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(t.text), radius: 6.0,
+        pad: ui.Insets.xy(8.0, 5.0), bg: .Some(t.bg), border: .Some(t.border), border_w: 1.0,
+    })
+}
+
+fn pressure_label(p: ThermalPressure) -> str {
+    p.label()
+}
+
+fn hottest_core_text(cores: Vec<CoreReading>) -> str {
+    let best_label = ""
+    let best_temp: Option<f32> = .None
+    for core in cores.view_of() {
+        match core.temp_c {
+            .Some(t) => match best_temp {
+                .Some(bt) => if t > bt {
+                    best_temp = .Some(t)
+                    best_label = core.label.clone()
+                }
+                .None => {
+                    best_temp = .Some(t)
+                    best_label = core.label.clone()
+                }
+            }
+            .None => {}
+        }
+    }
+    match best_temp {
+        .Some(t) => "${best_label} ${fmt_temp(t)}"
+        .None => "—"
+    }
+}
+
+fn draw_history_colored(mut c: ui.canvas.Ctx, history: Vec<HistorySample>, ink: ui.Color) {
+    let n = history.len()
+    if n < 2u64 { return }
+    let vals = history_values(history.clone())
+    let stats = match history_stats(history) {
+        .Some(st) => st
+        .None => return
+    }
+    let lo = stats.min_c - 2.0
+    let hi = stats.max_c + 2.0
+    let span = if hi - lo < 1.0 { 1.0 } else { hi - lo }
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let i = 1u64
+    while i < n {
+        let x0 = (i - 1u64).to_f32() * w / (n - 1u64).to_f32()
+        let x1 = i.to_f32() * w / (n - 1u64).to_f32()
+        let y0 = h - ((vals[i - 1u64] - lo) / span) * h
+        let y1 = h - ((vals[i] - lo) / span) * h
+        c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND })
+        i += 1u64
+    }
+    let last = vals[n - 1u64]
+    let ly = h - ((last - lo) / span) * h
+    c.arc(ui.canvas.Pt.new(w - 4.0, ly), 2.2, 0.0, 6.28318, ui.canvas.StrokeStyle { width: 4.4, ink })
+}
+
+fn draw_sparkline(mut c: ui.canvas.Ctx, values: Vec<f32>, ink: ui.Color) {
+    let n = values.len()
+    if n < 2u64 { return }
+    let lo = values[0u64]
+    let hi = values[0u64]
+    for v in values.view_of() {
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+    }
+    let span = if hi - lo < 1.0 { 1.0 } else { hi - lo }
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let i = 1u64
+    while i < n {
+        let x0 = (i - 1u64).to_f32() * w / (n - 1u64).to_f32()
+        let x1 = i.to_f32() * w / (n - 1u64).to_f32()
+        let y0 = h - ((values[i - 1u64] - lo) / span) * (h - 4.0) - 2.0
+        let y1 = h - ((values[i] - lo) / span) * (h - 4.0) - 2.0
+        c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.StrokeStyle { width: 1.3, ink })
+        i += 1u64
+    }
+}
+
+fn visible_block_at(blocks: Vec<BlockLayout>, start: u64) -> u64 {
+    let i = start
+    while i < blocks.len() {
+        if blocks[i].visible { return i }
+        i += 1u64
+    }
+    blocks.len()
+}
+
+fn draw_block_controls(mut v: ui.View<Msg>, t: ui.Theme, block: BlockLayout) {
+    let ctl = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(t.text), radius: 6.0,
+        pad: ui.Insets.xy(7.0, 3.0), bg: .Some(t.bg), border: .Some(t.border), border_w: 1.0,
+    })
+    let id = block.id.clone()
+    v.row("blk-ctl-${id}", ui.Box { gap: 4.0, align: .Center, h: .Hug }) { mut v =>
+        v.text_box("blk-name-${id}", block_label(id.clone()), .Fill, .Hug, kicker_style(mut v, t))
+        v.button_styled("blk-up-${id}", "Up", ctl, Msg.BlockMove { id: id.clone(), delta: -1i32 })
+        v.button_styled("blk-down-${id}", "Down", ctl, Msg.BlockMove { id: id.clone(), delta: 1i32 })
+        if block_can_half(id.clone()) {
+            let width_label = if block.width == "half" { "Half" } else { "Full" }
+            v.button_styled("blk-w-${id}", width_label, ctl, Msg.BlockToggleWidth { id: id.clone() })
+        }
+        let size_label = match block.size {
+            "sm" => "S"
+            "lg" => "L"
+            _ => "M"
+        }
+        v.button_styled("blk-s-${id}", size_label, ctl, Msg.BlockCycleSize { id: id.clone() })
+        v.button_styled("blk-h-${id}", "Hide", ctl, Msg.BlockToggleVisible { id: id.clone() })
+    }
+}
+
+fn no_reading_advice(warnings: Vec<str>) -> str {
+    let found = ""
+    for w in warnings.view_of() {
+        let low = std.text.lower(w.clone())
+        if found == "" && (low.contains("temperature") || low.contains("sensor") || low.contains("hwmon") || low.contains("thermal")) {
+            found = w.clone()
+        }
+    }
+    if found != "" {
+        "No temperature reading from this machine. ${found}".clone()
+    } else {
+        "No temperature reading from this machine. It is not publishing a sensor Kitsara can read.".clone()
+    }
+}
+
+fn metric_cell<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, detail: str, value_color: ui.Color, val_pt: f32, pad_l: f32, pad_r: f32, t: ui.Theme) {
+    let pad = ui.Insets { left: pad_l, top: 16.0, right: pad_r, bottom: 16.0, specified: true }
+    v.col("${key}-cell", ui.Box { w: .Fill, h: .Hug, gap: 0.0, pad }) { mut v =>
+        let lab = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+        v.text_box("${key}-label", label, .Fill, .Hug, lab)
+        v.spacer("${key}-gap1", .Hug, .Fixed { pt: 6.0 })
+        let val = v.style(ui.Style { font: ui.Font.sized(val_pt, ui.FACE_SEMIBOLD), color: .Some(value_color) })
+        v.text_box("${key}-value", value, .Hug, .Hug, val)
+        v.spacer("${key}-gap2", .Hug, .Fixed { pt: 8.0 })
+        let det = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
+        v.text_box("${key}-detail", detail, .Fill, .Hug, det)
+    }
+}
+
+pub fn draw_overview(mut v: ui.View<Msg>, s: AppState) {
+    let t = kitsara_theme(s.settings.appearance.clone())
+    let customize = s.settings.overview.customize
+    let blocks = s.settings.overview.blocks.clone()
+    if blocks.is_empty() {
+        v.col("overview-empty", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(0.0, 32.0) }) { mut v =>
+            v.text("overview-empty-t", "Every Overview block is hidden.", muted_style(mut v, t))
+            v.text("overview-empty-s", "Show them again in Settings → Overview.", faint_style(mut v, t))
+        }
+        return
+    }
+    let i = 0u64
+    while i < blocks.len() {
+        if !blocks[i].visible { i += 1u64; continue }
+        let b = blocks[i].clone()
+        if b.width == "half" {
+            let j = visible_block_at(blocks.clone(), i + 1u64)
+            if j < blocks.len() && blocks[j].width == "half" {
+                let b2 = blocks[j].clone()
+                v.row("ov-pair-${i}", ui.Box { gap: 40.0, h: .Hug, align: .Start, w: .Fill }) { mut v =>
+                    v.col("ov-p1-${i}", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                        if customize { draw_block_controls(mut v, t, b.clone()) }
+                        draw_block_col(mut v, s, b.clone(), true)
+                    }
+                    v.col("ov-p2-${j}", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                        if customize { draw_block_controls(mut v, t, b2.clone()) }
+                        draw_block_col(mut v, s, b2.clone(), true)
+                    }
+                }
+                i = j + 1u64
+                continue
+            }
+        }
+        v.col("ov-one-${i}", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            if customize { draw_block_controls(mut v, t, b.clone()) }
+            draw_block_col(mut v, s, b.clone(), false)
+        }
+        i += 1u64
+    }
+    if customize {
+        let hidden: Vec<BlockLayout> = []
+        for block in blocks.view_of() {
+            if !block.visible { hidden.push(block.clone()) }
+        }
+        if !hidden.is_empty() {
+            v.col("hidden-blocks", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                let hr = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+                v.rect("hidden-div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+                v.text("hidden-title", "Hidden blocks", kicker_style(mut v, t))
+                v.row("hidden-row", ui.Box { gap: 8.0, h: .Hug, align: .Center }) { mut v =>
+                    for block in hidden.view_of() {
+                        let bid = block.id.clone()
+                        let btn = v.style(ui.Style {
+                            font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()), radius: 0.0,
+                            pad: ui.Insets.xy(12.0, 6.0), bg: .Some(panel_color()), border: .Some(line_color(0.2)), border_w: 1.0,
+                            hover_border: .Some(ink_color()), hover_color: .Some(ink_color()),
+                        })
+                        v.button_styled("hidden-${bid}", "Show ${block_label(bid.clone())}", btn, Msg.BlockToggleVisible { id: bid })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_block_col(mut v: ui.View<Msg>, s: AppState, block: BlockLayout, half: bool) {
+    let t = kitsara_theme(s.settings.appearance.clone())
+    let appearance = s.settings.appearance.clone()
+    let accent = accent_color(appearance.clone())
+    let status_thermal = thermal_color(appearance.clone(), s.snap.status)
+    let status_ink = status_ink_color(appearance.clone(), s.snap.status)
+    let p = s.snap.power.clone()
+    if block.id == "hero" {
+        let temp = s.snap.general_c
+        let has_reading = temp is .Some(_)
+        let badge_color = if has_reading { status_thermal } else { faint_color() }
+        let badge_label = if has_reading { s.snap.status.label() } else { "No reading".clone() }
+        let hero_pt: f32 = match block.size {
+            "sm" => 84.0
+            "lg" => if half { 118.0 } else { 150.0 }
+            _ => if half { 118.0 } else { 120.0 }
+        }
+        let unit_pt: f32 = match block.size { "sm" => 18.0, "lg" => 30.0, _ => 24.0 }
+        let advice = match temp {
+            .Some(_) => s.snap.status.advice(),
+            .None => no_reading_advice(s.snap.warnings.clone())
+        }
+        v.col("hero-card", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+            let cap_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
+            let badge_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(badge_color) })
+            let badge_dot = v.style(ui.Style { bg: .Some(badge_color) })
+            v.row("hero-top", ui.Box { gap: 6.0, h: .Hug, align: .Center }) { mut v =>
+                v.text_box("hero-cap", "Overall temperature", .Fill, .Hug, cap_style)
+                v.row("hero-badge", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.rect("hero-badge-dot", ui.Box { style: badge_dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                    v.text("hero-state", badge_label, badge_style)
+                }
+            }
+            v.spacer("hero-gap1", .Hug, .Fixed { pt: 6.0 })
+            let big = v.style(ui.Style { font: ui.Font.sized(hero_pt, on_face(appearance.clone(), ui.FACE_MEDIUM)), color: .Some(t.text), text_trim: ui.TextTrim.Cap })
+            let temp_txt = fmt_opt_temp_value(temp)
+            let temp_w = match temp {
+                .Some(_) => temp_display_width(temp, hero_pt) + 4.0,
+                .None => hero_pt * 1.25
+            }
+            let unit = v.style(ui.Style {
+                font: ui.Font.sized(unit_pt, on_face(appearance.clone(), ui.FACE_REGULAR)), color: .Some(t.muted), text_trim: ui.TextTrim.Cap,
+            })
+            v.row("hero-temp-row", ui.Box { gap: 10.0, h: .Hug, align: .Baseline }) { mut v =>
+                v.text_box("hero-temp", temp_txt, .Fixed { pt: temp_w }, .Hug, big)
+                v.text_box("hero-unit", "°C", .Hug, .Hug, unit)
+            }
+            v.spacer("hero-gap2", .Hug, .Fixed { pt: 12.0 })
+            let advice_style = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
+            let advice_w: f32 = if half { 342.0 } else { 700.0 }
+            let advice_chars: u64 = if half { 52u64 } else { 112u64 }
+            settings_paragraph(mut v, "hero-advice", advice, advice_w, advice_chars, advice_style)
+            let gauge_w: f32 = if half { 342.0 } else { 724.0 }
+            if temp is .Some(v0) {
+                v.spacer("hero-gap3", .Hug, .Fixed { pt: 24.0 })
+                draw_gauge(mut v, "hero-gauge", gauge_w, v0, status_thermal, track_color(), faint_color())
+            } else {
+                v.spacer("hero-gap3", .Hug, .Fixed { pt: 16.0 })
+            }
+            v.spacer("hero-gap4", .Hug, .Fixed { pt: 9.0 })
+            let meta_lab = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(faint_color()) })
+            let hottest_txt = hottest_core_text(s.snap.cores.clone())
+            let hottest_has = hottest_txt != "—"
+            let hottest_col = if hottest_has { status_ink } else { faint_color() }
+            let meta_mono = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(hottest_col) })
+            let meta_val = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
+            v.row("hero-meta", ui.Box { gap: 20.0, h: .Hug, align: .Center }) { mut v =>
+                v.row("hero-meta-core", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    v.text("hero-core-lab", "Hottest core", meta_lab)
+                    v.text("hero-core-val", hottest_txt.clone(), meta_mono)
+                }
+                v.row("hero-meta-pressure", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    v.text("hero-pressure-lab", "Thermal pressure", meta_lab)
+                    v.text("hero-pressure-val", pressure_label(s.snap.pressure), meta_val)
+                }
+            }
+        }
+        return
+    }
+    if block.id == "chart" {
+        let plot_h: f32 = match block.size { "sm" => 118.0, "lg" => 214.0, _ => 156.0 }
+        let plot_w: f32 = if half { 340.0 } else { 722.0 }
+        let title_style = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+        let samples_style = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(faint_color()) })
+        let count = s.history.len()
+        let samples_txt = if count == 1u64 { "1 sample".clone() } else { "${count} samples".clone() }
+        let has_reading = s.snap.general_c is .Some(_)
+        let line_ink = if has_reading { status_thermal } else { ink_color() }
+        v.col("chart-card", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+            v.row("chart-head", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                v.canvas_static("chart-icon", ui.Size { w: 15.0, h: 15.0 }, |mut c: ui.canvas.Ctx| {
+                    draw_chart_icon(mut c, faint_color())
+                })
+                v.text_box("chart-title", "Last 3 minutes", .Fill, .Hug, title_style)
+                v.text("chart-samples", samples_txt.clone(), samples_style)
+            }
+            v.spacer("chart-gap", .Hug, .Fixed { pt: 12.0 })
+            let plot_style = v.style(ui.Style { bg: .Some(panel_color()), border: .Some(line_color(0.12)), border_w: 1.0, radius: 0.0, clip_children: true })
+            v.stack("chart-plot", ui.Box { style: plot_style, w: .Fill, h: .Fixed { pt: plot_h } }) { mut v =>
+                if s.history.len() >= 2u64 {
+                    let hist = s.history.clone()
+                    v.canvas_static("history-chart-${plot_w}", ui.Size { w: plot_w, h: plot_h - 2.0 }, |mut c: ui.canvas.Ctx| {
+                        draw_history_colored(mut c, hist.clone(), line_ink)
+                    })
+                } else {
+                    let empty_style = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(faint_color()), text_align: .Some(ui.TextAlign.Center) })
+                    let msg = if has_reading { "Collecting samples…".clone() } else { "No samples: no temperature reading from this machine.".clone() }
+                    v.row("chart-empty-wrap", ui.Box { w: .Fill, h: .Fixed { pt: plot_h }, justify: .Center, align: .Center }) { mut v =>
+                        v.text("chart-empty", msg.clone(), empty_style)
+                    }
+                }
+            }
+            v.spacer("chart-gap2", .Hug, .Fixed { pt: 10.0 })
+            let hr = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+            v.rect("chart-stats-div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+            v.spacer("chart-gap3", .Hug, .Fixed { pt: 8.0 })
+            let stat_lab = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(faint_color()) })
+            let stat_val = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO), color: .Some(muted_color()) })
+            let st_opt = history_stats(s.history.clone())
+            let min_txt = match st_opt { .Some(st) => fmt_number(st.min_c, 1u64), .None => "—".clone() }
+            let avg_txt = match st_opt { .Some(st) => fmt_number(st.avg_c, 1u64), .None => "—".clone() }
+            let max_txt = match st_opt { .Some(st) => fmt_number(st.max_c, 1u64), .None => "—".clone() }
+            v.row("chart-stats", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.row("stat-min", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    v.text("stat-min-l", "Min", stat_lab)
+                    v.text("stat-min-v", min_txt.clone(), stat_val)
+                }
+                v.row("stat-avg", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    v.text("stat-avg-l", "Avg", stat_lab)
+                    v.text("stat-avg-v", avg_txt.clone(), stat_val)
+                }
+                v.row("stat-max", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    v.text("stat-max-l", "Max", stat_lab)
+                    v.text("stat-max-v", max_txt.clone(), stat_val)
+                }
+            }
+        }
+        return
+    }
+    if block.id == "metrics" {
+        let val_pt: f32 = match block.size { "sm" => 21.0, "lg" => 33.0, _ => 26.0 }
+        let has_metrics = p.mem_total != 0u64
+        let cpu_txt = fmt_opt_temp(s.snap.cpu_c)
+        let gpu_txt = fmt_opt_temp(s.snap.gpu_c)
+        let mem_pct = if p.mem_total > 0u64 { p.mem_used.to_f32() * 100.0 / p.mem_total.to_f32() } else { 0.0 }
+        let cpu_detail = if !has_metrics { "Usage unavailable".clone() } else {
+            "${fmt_percent(p.cpu_usage)}${match p.cpu_freq_mhz { 0u32 => "", _ => " · ${fmt_frequency(p.cpu_freq_mhz.to_u64())}" }}".clone()
+        }
+        let gpu_detail = if !has_metrics || !p.gpu_usage_available { "Usage unavailable".clone() } else {
+            "${fmt_percent(p.gpu_usage)}${match p.gpu_freq_mhz { 0u32 => "", _ => " · ${fmt_frequency(p.gpu_freq_mhz.to_u64())}" }}".clone()
+        }
+        let mem_detail = if p.mem_total > 0u64 { "${fmt_percent(mem_pct)} of ${fmt_bytes(p.mem_total)}".clone() } else { "Unavailable".clone() }
+        let power_total = power_system_total(p.clone())
+        let chip_total = power_chip_total(p.clone())
+        let bat = match p.battery_percent { .Some(pct) => " · Battery ${pct}%", .None => "" }
+        let pow_detail = if has_metrics { "Chip ${fmt_opt_watts(chip_total)}${bat}".clone() } else { "Unavailable".clone() }
+        let cpu_color = if s.snap.cpu_c is .Some(_) { status_ink } else { t.text }
+        let gpu_color = if s.snap.gpu_c is .Some(_) { status_ink } else { t.text }
+        let hr = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+        let vd = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+        v.col("metrics-card", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+            v.rect("metrics-top", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+            v.row("metrics-row", ui.Box { gap: 0.0, h: .Hug, align: .Start, w: .Fill }) { mut v =>
+                metric_cell(mut v, "m-cpu", "CPU", cpu_txt, cpu_detail, cpu_color, val_pt, 0.0, 20.0, t)
+                v.rect("m-div1", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 98.0 }, style: vd })
+                metric_cell(mut v, "m-gpu", "GPU", gpu_txt, gpu_detail, gpu_color, val_pt, 20.0, 20.0, t)
+                v.rect("m-div2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 98.0 }, style: vd })
+                metric_cell(mut v, "m-mem", "Memory", if p.mem_total > 0u64 { fmt_bytes(p.mem_used) } else { "—".clone() }, mem_detail, t.text, val_pt, 20.0, 20.0, t)
+                v.rect("m-div3", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 98.0 }, style: vd })
+                metric_cell(mut v, "m-pow", "Power", if has_metrics { fmt_opt_watts(power_total) } else { "—".clone() }, pow_detail, t.text, val_pt, 20.0, 0.0, t)
+            }
+            v.rect("metrics-bottom", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+        }
+        return
+    }
+    let limit: u64 = match block.size { "sm" => 3u64, "lg" => 8u64, _ => 5u64 }
+    let top: Vec<ProcessReading> = []
+    for proc in s.snap.processes.view_of() { top.push(proc.clone()) }
+    top.sort_by(|a: ProcessReading, b: ProcessReading| -> std.Ordering {
+        if a.cpu_pct > b.cpu_pct { return std.Ordering.Less }
+        if a.cpu_pct < b.cpu_pct { return std.Ordering.Greater }
+        a.memory_bytes.cmp(b.memory_bytes)
+    })
+    let scale_max: f32 = if top.is_empty() || top[0u64].cpu_pct < 10.0 { 10.0 } else { top[0u64].cpu_pct }
+    let head_title = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+    let head_sub = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+    let view_all = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(accent), radius: 0.0,
+        bg: .Some(ui.Color.clear()), pad: ui.Insets.zero(), hover_color: .Some(ink_color()),
+        pressed_opacity: .Some(0.82), animate: true,
+    })
+    let head_div = v.style(ui.Style { bg: .Some(line_color(0.20)) })
+    let row_div = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+    let name_style = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+    let pid_style = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(faint_color()), text_align: .Some(ui.TextAlign.Right) })
+    let pct_style = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(ink_color()), text_align: .Some(ui.TextAlign.Right) })
+    let mem_style = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(faint_color()), text_align: .Some(ui.TextAlign.Right) })
+    v.col("processes-card", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+        v.row("top-head", ui.Box { gap: 16.0, h: .Hug, align: .End, w: .Fill }) { mut v =>
+            v.col("top-head-txt", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+                v.text("top-title", "Who's using the most CPU", head_title)
+                v.spacer("top-head-gap", .Hug, .Fixed { pt: 4.0 })
+                v.text("top-sub", "Current CPU use, highest first.", head_sub)
+            }
+            v.button_styled("top-all", "View all", view_all, Msg.Tab { tab: .Processes })
+        }
+        v.spacer("top-div-gap", .Hug, .Fixed { pt: 10.0 })
+        v.rect("top-head-div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: head_div })
+        if top.is_empty() {
+            v.spacer("top-empty-gap", .Hug, .Fixed { pt: 12.0 })
+            v.text("top-empty", "No process readings yet.", muted_style(mut v, t))
+        } else {
+            let shown = 0u64
+            for proc in top.view_of() {
+                if shown >= limit { break }
+                let frac = (proc.cpu_pct / scale_max).clamp(0.0, 1.0)
+                let bar_ink = if proc.cpu_pct >= 10.0 { accent } else { line_color(0.50) }
+                let ov_name_w = v.measure_text(proc.name.clone(), ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 3.0
+                v.row("ov-proc-${shown}", ui.Box { gap: 10.0, h: .Fixed { pt: 36.0 }, align: .Center, w: .Fill }) { mut v =>
+                    v.row("ov-pname-${shown}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("ov-pn-${shown}", proc.name.clone(), .Fixed { pt: ov_name_w }, .Hug, name_style)
+                        v.space()
+                        v.text_box("ov-ppid-${shown}", "${proc.pid}", .Fixed { pt: 50.0 }, .Hug, pid_style)
+                    }
+                    v.row("ov-pbar-cell-${shown}", ui.Box { w: .Fixed { pt: 150.0 }, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        draw_meter(mut v, "ov-pbar-${shown}", frac, 98.0, 2.0, bar_ink)
+                        v.text_box("ov-pcpu-${shown}", fmt_percent(proc.cpu_pct), .Fixed { pt: 44.0 }, .Hug, pct_style)
+                    }
+                    v.text_box("ov-pmem-${shown}", fmt_bytes(proc.memory_bytes), .Fixed { pt: 64.0 }, .Hug, mem_style)
+                }
+                v.rect("ov-pdiv-${shown}", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: row_div })
+                shown += 1u64
+            }
+        }
+    }
+}
+
+pub fn draw_cores(mut v: ui.View<Msg>, s: AppState) {
+    let appearance = s.settings.appearance.clone()
+    let accent = accent_color(appearance.clone())
+    let status_ink = status_ink_color(appearance.clone(), s.snap.status)
+    if s.snap.cores.is_empty() {
+        v.col("cores-screen", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+            let desc = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
+            v.text_box("cores-desc", "Performance cores handle heavy work. Efficiency cores handle everyday tasks. On x86 chips every core is a plain Core. Some chips don't have a sensor for every core, so a reading may cover several cores.", .Fixed { pt: 700.0 }, .Hug, desc)
+            for gap in s.snap.chip.core_gaps.view_of() {
+                let noun = if gap.kind is .Core { if gap.cores == 1u64 { "core".clone() } else { "cores".clone() } } else if gap.kind is .Performance { if gap.cores == 1u64 { "performance core".clone() } else { "performance cores".clone() } } else if gap.kind is .Efficiency { if gap.cores == 1u64 { "efficiency core".clone() } else { "efficiency cores".clone() } } else { if gap.cores == 1u64 { "core".clone() } else { "cores".clone() } }
+                let warn_row = v.style(ui.Style { bg: .Some(hex_color_alpha("#e3b152".clone(), 0.07)), border: .Some(hex_color_alpha("#e3b152".clone(), 0.40)), border_w: 1.0, radius: 0.0 })
+                let warn_txt = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(hex_color("#e3b152".clone())) })
+                let warn_dot = v.style(ui.Style { bg: .Some(hex_color("#e3b152".clone())) })
+                v.spacer("gap-gap-${gap.kind.code()}", .Hug, .Fixed { pt: 14.0 })
+                v.row("core-gap-${gap.kind.code()}", ui.Box { style: warn_row, w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                    v.rect("gap-dot-${gap.kind.code()}", ui.Box { style: warn_dot, w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
+                    v.text_box("gap-text-${gap.kind.code()}", "This chip has ${gap.cores} ${noun} with no dedicated sensor (${gap.mapped} of ${gap.cores} mapped). Readings for these cores are estimates.", .Fill, .Hug, warn_txt)
+                }
+            }
+            v.spacer("empty-top", .Hug, .Fixed { pt: 20.0 })
+            let hr = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+            v.rect("empty-div1", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+            v.col("cores-empty", ui.Box { gap: 6.0, align: .Center, w: .Fill, pad: ui.Insets.xy(0.0, 32.0) }) { mut v =>
+                let et = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+                let ec = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted_color()), text_align: .Some(ui.TextAlign.Center) })
+                v.text("cores-empty-t", "Per-core temperature unavailable", et)
+                v.text_box("cores-empty-c", "This chip doesn't report temperatures for individual cores. The Overview and Sensors tabs still show the sensors it has.", .Fixed { pt: 420.0 }, .Hug, ec)
+            }
+            v.rect("empty-div2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+        }
+        return
+    }
+    v.col("cores-screen", ui.Box { gap: 0.0, w: .Fill }) { mut v =>
+        let desc = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
+        v.text_box("cores-desc", "Performance cores handle heavy work. Efficiency cores handle everyday tasks. On x86 chips every core is a plain Core. Some chips don't have a sensor for every core, so a reading may cover several cores.", .Fixed { pt: 520.0 }, .Hug, desc)
+        for gap in s.snap.chip.core_gaps.view_of() {
+            let noun = if gap.kind is .Core { if gap.cores == 1u64 { "core".clone() } else { "cores".clone() } } else if gap.kind is .Performance { if gap.cores == 1u64 { "performance core".clone() } else { "performance cores".clone() } } else if gap.kind is .Efficiency { if gap.cores == 1u64 { "efficiency core".clone() } else { "efficiency cores".clone() } } else { if gap.cores == 1u64 { "core".clone() } else { "cores".clone() } }
+            let warn_row = v.style(ui.Style { bg: .Some(hex_color_alpha("#e3b152".clone(), 0.07)), border: .Some(hex_color_alpha("#e3b152".clone(), 0.40)), border_w: 1.0, radius: 0.0 })
+            let warn_txt = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(hex_color("#e3b152".clone())) })
+            let warn_dot = v.style(ui.Style { bg: .Some(hex_color("#e3b152".clone())) })
+            v.spacer("gap-gap-${gap.kind.code()}", .Hug, .Fixed { pt: 14.0 })
+            v.row("core-gap-${gap.kind.code()}", ui.Box { style: warn_row, w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                v.rect("gap-dot-${gap.kind.code()}", ui.Box { style: warn_dot, w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
+                v.text_box("gap-text-${gap.kind.code()}", "This chip has ${gap.cores} ${noun} with no dedicated sensor (${gap.mapped} of ${gap.cores} mapped). Readings for these cores are estimates.", .Fill, .Hug, warn_txt)
+            }
+        }
+        v.spacer("grid-top", .Hug, .Fixed { pt: 20.0 })
+        let cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+        let cell_style = v.style(ui.Style { bg: .Some(hex_color_alpha("#181411".clone(), 0.40)), border: .Some(line_color(0.09)), border_w: 1.0, radius: 0.0, pad: ui.Insets { left: 12.0, top: 16.0, right: 12.0, bottom: 16.0, specified: true } })
+        v.grid("cores-grid", ui.Box { gap: 0.0, w: .Fill }, cols, |mut v| {
+            for core in s.snap.cores.view_of() {
+                let cid = core.label.clone()
+                let vals = core_history_values(s.core_history.clone(), cid.clone())
+                let kind_letter = core.kind.code()
+                let kind_label = core.kind.title()
+                let tag_bg: Option<ui.Color> = match core.kind {
+                    .Performance => .Some(ink_color()),
+                    .Super => .Some(ui.Color.clear()),
+                    .Core => .Some(ui.Color.clear()),
+                    .Efficiency => .Some(ui.Color.clear()),
+                    .Unknown => .Some(ui.Color.clear()),
+                }
+                let tag_border: Option<ui.Color> = match core.kind {
+                    .Performance => .Some(ink_color()),
+                    .Super => .Some(accent_alpha(appearance.clone(), 0.60)),
+                    .Core => .Some(line_color(0.20)),
+                    .Efficiency => .Some(line_color(0.20)),
+                    .Unknown => .Some(line_color(0.09)),
+                }
+                let tag_text_col = match core.kind {
+                    .Performance => hex_color("#12100e".clone()),
+                    .Super => accent,
+                    .Core => ink_color(),
+                    .Efficiency => muted_color(),
+                    .Unknown => faint_color(),
+                }
+                let tag_box = v.style(ui.Style { bg: tag_bg, border: tag_border, border_w: 1.0, radius: 0.0 })
+                let tag_txt = v.style(ui.Style { font: ui.Font.sized(9.0, ui.FACE_SEMIBOLD), color: .Some(tag_text_col) })
+                let name_style = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
+                let kind_style = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
+                let temp_color = if core.temp_c is .Some(_) { status_ink } else { faint_color() }
+                let temp_style = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(temp_color) })
+                let unit_style = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_REGULAR), color: .Some(faint_color()) })
+                let detail_style = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(faint_color()) })
+                let mut_detail = ""
+                match core.usage_pct {
+                    .Some(u) => { mut_detail.push(fmt_percent(u)) }
+                    .None => { mut_detail.push("Usage unavailable".clone()) }
+                }
+                match core.freq_mhz {
+                    .Some(f) => if f > 0u32 {
+                        if mut_detail != "" { mut_detail.push(" · ".clone()) }
+                        mut_detail.push(fmt_frequency(f.to_u64()))
+                    }
+                    .None => {}
+                }
+                v.col("core-cell-${cid}", ui.Box { style: cell_style, gap: 0.0 }) { mut v =>
+                    v.row("core-head-${cid}", ui.Box { gap: 2.0, h: .Hug, align: .Start, justify: .SpaceBetween, w: .Fill }) { mut v =>
+                        v.row("core-id-${cid}", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            v.row("core-tag-${cid}", ui.Box { style: tag_box, w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.text("core-tag-t-${cid}", kind_letter, tag_txt)
+                            }
+                            v.col("core-names-${cid}", ui.Box { w: .Fixed { pt: 70.0 }, h: .Hug, gap: 4.0 }) { mut v =>
+                                v.text_box("core-label-${cid}", cid.clone(), .Fill, .Hug, name_style)
+                                v.text_box("core-kindname-${cid}", kind_label, .Fill, .Hug, kind_style)
+                            }
+                        }
+                        v.row("core-temp-row-${cid}", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Baseline }) { mut v =>
+                            v.text("core-temp-${cid}", fmt_opt_temp_value(core.temp_c), temp_style)
+                            v.text("core-unit-${cid}", "°C", unit_style)
+                        }
+                    }
+                    v.spacer("core-sp-gap-${cid}", .Hug, .Fixed { pt: 14.0 })
+                    if vals.len() >= 2u64 {
+                        v.canvas_static("core-spark-${cid}", ui.Size { w: 150.0, h: 32.0 }, |mut c: ui.canvas.Ctx| {
+                            draw_sparkline(mut c, vals.clone(), line_color(0.50))
+                        })
+                    } else {
+                        v.spacer("core-spark-empty-${cid}", .Hug, .Fixed { pt: 32.0 })
+                    }
+                    v.spacer("core-bar-gap-${cid}", .Hug, .Fixed { pt: 10.0 })
+                    let usage_val = match core.usage_pct { .Some(u) => u, .None => 0.0 }
+                    let frac = (usage_val / 100.0).clamp(0.0, 1.0)
+                    let bar_ink = if usage_val >= 80.0 { accent } else { line_color(0.50) }
+                    draw_meter(mut v, "core-bar-${cid}", frac, 148.0, 2.0, bar_ink)
+                    v.spacer("core-detail-gap-${cid}", .Hug, .Fixed { pt: 8.0 })
+                    v.text("core-detail-${cid}", mut_detail.clone(), detail_style)
+                }
+            }
+        })
+        v.spacer("legend-gap", .Hug, .Fixed { pt: 14.0 })
+        let legend_style = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(faint_color()) })
+        let overall_style = v.style(ui.Style {
+            font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+            color: .Some(if s.snap.general_c is .Some(_) { thermal_color(appearance.clone(), s.snap.status) } else { faint_color() }),
+        })
+        v.row("cores-legend", ui.Box { gap: 12.0, h: .Hug, align: .Center, justify: .SpaceBetween, w: .Fill }) { mut v =>
+            v.text("cores-legend-t", "P Performance · E Efficiency · S Super · C Core", legend_style)
+            let badge = reading_badge_text(s.snap.status, s.snap.general_c)
+            v.text("cores-overall", badge, overall_style)
+        }
+    }
+}
+
+fn reading_badge_text(status: ThermalStatus, temp: Option<f32>) -> str {
+    match temp {
+        .None => "No reading".clone()
+        .Some(_) => "Overall state: ${status.label()}"
+    }
+}
+
+pub fn draw_processes(mut v: ui.View<Msg>, s: AppState) {
+    let accent = accent_color(s.settings.appearance.clone())
+    let rows: Vec<ProcessReading> = []
+    for proc in s.snap.processes.view_of() {
+        if process_matches(proc.name.clone(), proc.pid, s.process_query.clone()) {
+            rows.push(proc.clone())
+        }
+    }
+    if s.process_sort is .Memory {
+        rows.sort_by(|a: ProcessReading, b: ProcessReading| -> std.Ordering {
+            if a.memory_bytes > b.memory_bytes { return std.Ordering.Less }
+            if a.memory_bytes < b.memory_bytes { return std.Ordering.Greater }
+            if a.cpu_pct > b.cpu_pct { return std.Ordering.Less }
+            if a.cpu_pct < b.cpu_pct { return std.Ordering.Greater }
+            std.Ordering.Equal
+        })
+    } else if s.process_sort is .Name {
+        rows.sort_by(|a: ProcessReading, b: ProcessReading| -> std.Ordering { std.text.lower(a.name.clone()).cmp(std.text.lower(b.name.clone())) })
+    } else {
+        rows.sort_by(|a: ProcessReading, b: ProcessReading| -> std.Ordering {
+            if a.cpu_pct > b.cpu_pct { return std.Ordering.Less }
+            if a.cpu_pct < b.cpu_pct { return std.Ordering.Greater }
+            if a.memory_bytes > b.memory_bytes { return std.Ordering.Less }
+            if a.memory_bytes < b.memory_bytes { return std.Ordering.Greater }
+            std.Ordering.Equal
+        })
+    }
+    let max_cpu: f32 = 10.0
+    for proc in rows.view_of() {
+        if proc.cpu_pct > max_cpu { max_cpu = proc.cpu_pct }
+    }
+    let matched = rows.len()
+    let tab_active = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(ink_color()), radius: 0.0,
+        bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 8.0 },
+        hover_color: .Some(ink_color()), text_align: .Some(ui.TextAlign.Left), animate: true,
+    })
+    let tab_idle = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(muted_color()), radius: 0.0,
+        bg: .Some(ui.Color.clear()), pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 8.0 },
+        hover_color: .Some(ink_color()), text_align: .Some(ui.TextAlign.Left), animate: true,
+    })
+    let underline = v.style(ui.Style { bg: .Some(accent) })
+    let underline_none = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let hr = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+    let hr_strong = v.style(ui.Style { bg: .Some(line_color(0.20)) })
+    let field_style = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(ink_color()), radius: 0.0,
+        pad: ui.Insets.xy(0.0, 0.0), bg: .Some(ui.Color.clear()), border: .None,
+    })
+    let search_box = v.style(ui.Style {
+        bg: .Some(panel_color()), border: .Some(line_color(0.24)), border_w: 1.0, radius: 2.0,
+    })
+    v.col("processes-screen", ui.Box { gap: 0.0, w: .Fill, h: .Hug }) { mut v =>
+        v.row("proc-tabs-row", ui.Box { gap: 20.0, h: .Hug, align: .End, w: .Fill }) { mut v =>
+            v.col("proc-tab-cpu", ui.Box { w: .Fixed { pt: 68.0 }, h: .Hug, gap: 0.0 }) { mut v =>
+                let st = if s.process_sort is .Cpu { tab_active } else { tab_idle }
+                v.button_box("sort-cpu", "Most CPU", .Fixed { pt: 68.0 }, .Hug, st, Msg.SortProcesses { sort: .Cpu })
+                v.rect("sort-cpu-u", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: if s.process_sort is .Cpu { underline } else { underline_none } })
+            }
+            v.col("proc-tab-mem", ui.Box { w: .Fixed { pt: 88.0 }, h: .Hug, gap: 0.0 }) { mut v =>
+                let st = if s.process_sort is .Memory { tab_active } else { tab_idle }
+                v.button_box("sort-mem", "Most memory", .Fixed { pt: 88.0 }, .Hug, st, Msg.SortProcesses { sort: .Memory })
+                v.rect("sort-mem-u", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: if s.process_sort is .Memory { underline } else { underline_none } })
+            }
+            v.col("proc-tab-name", ui.Box { w: .Fixed { pt: 42.0 }, h: .Hug, gap: 0.0 }) { mut v =>
+                let st = if s.process_sort is .Name { tab_active } else { tab_idle }
+                v.button_box("sort-name", "Name", .Fixed { pt: 42.0 }, .Hug, st, Msg.SortProcesses { sort: .Name })
+                v.rect("sort-name-u", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: if s.process_sort is .Name { underline } else { underline_none } })
+            }
+            v.space()
+            v.row("proc-search-col", ui.Box {
+                style: search_box, w: .Fixed { pt: 232.0 }, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center,
+                pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0, specified: true },
+            }) { mut v =>
+                v.canvas_static("proc-search-icon", ui.Size { w: 14.0, h: 14.0 }, |mut c: ui.canvas.Ctx| {
+                    draw_search_icon(mut c, faint_color())
+                })
+                v.field("proc-search", "Filter by name or PID", s.process_query.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: field_style }, |move val: str| -> Msg { .ProcessQuery { value: move val } })
+            }
+        }
+        v.rect("proc-tabs-div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+        v.spacer("proc-count-gap", .Hug, .Fixed { pt: 12.0 })
+        let count_style = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(faint_color()), text_align: .Some(ui.TextAlign.Right) })
+        let total_word = if s.snap.process_total == 1u64 { "process".clone() } else { "processes".clone() }
+        v.row("proc-count-row", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
+            v.text("proc-count", "${matched} of ${s.snap.process_total} ${total_word}", count_style)
+        }
+        v.spacer("proc-head-gap", .Hug, .Fixed { pt: 12.0 })
+        let col_head = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(faint_color()) })
+        let col_head_r = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(faint_color()), text_align: .Some(ui.TextAlign.Right) })
+        v.row("proc-cols", ui.Box { gap: 0.0, h: .Fixed { pt: 32.0 }, align: .Center, w: .Fill }) { mut v =>
+            v.text_box("pc-name", "Process", .Fill, .Hug, col_head)
+            v.text_box("pc-pid", "PID", .Fixed { pt: 50.0 }, .Hug, col_head_r)
+            v.text_box("pc-cpu", "CPU", .Fixed { pt: 170.0 }, .Hug, col_head_r)
+            v.text_box("pc-mem", "Memory", .Fixed { pt: 78.0 }, .Hug, col_head_r)
+        }
+        v.rect("proc-cols-div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr_strong })
+        if rows.is_empty() {
+            let empty_style = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(muted_color()), text_align: .Some(ui.TextAlign.Center) })
+            v.col("proc-empty-wrap", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.xy(0.0, 32.0) }) { mut v =>
+                v.text("proc-empty", "No processes match your search.", empty_style)
+            }
+            v.rect("proc-empty-div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+        } else {
+            let name_style = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+            let pid_style = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(faint_color()), text_align: .Some(ui.TextAlign.Right) })
+            let pct_style_hi = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(accent), text_align: .Some(ui.TextAlign.Right) })
+            let pct_style = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(ink_color()), text_align: .Some(ui.TextAlign.Right) })
+            let mem_style = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(faint_color()), text_align: .Some(ui.TextAlign.Right) })
+            for proc in rows.view_of() {
+                let pid = proc.pid
+                let frac = (proc.cpu_pct / max_cpu).clamp(0.0, 1.0)
+                let hi = proc.cpu_pct >= 10.0
+                let bar_ink = if hi { accent } else { line_color(0.50) }
+                let pr_name_w = v.measure_text(proc.name.clone(), ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 3.0
+                v.row("pr-${pid}", ui.Box { gap: 0.0, h: .Fixed { pt: 38.0 }, align: .Center, w: .Fill }) { mut v =>
+                    v.row("pr-id-${pid}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("pr-n-${pid}", proc.name.clone(), .Fixed { pt: pr_name_w }, .Hug, name_style)
+                        v.space()
+                        v.text_box("pr-p-${pid}", "${pid}", .Fixed { pt: 50.0 }, .Hug, pid_style)
+                    }
+                    v.row("pr-cpu-${pid}", ui.Box { w: .Fixed { pt: 170.0 }, h: .Hug, gap: 10.0, align: .Center, justify: .End }) { mut v =>
+                        draw_meter(mut v, "pr-bar-${pid}", frac, 84.0, 2.0, bar_ink)
+                        v.text_box("pr-c-${pid}", fmt_percent(proc.cpu_pct), .Fixed { pt: 50.0 }, .Hug, if hi { pct_style_hi } else { pct_style })
+                    }
+                    v.text_box("pr-m-${pid}", fmt_bytes(proc.memory_bytes), .Fixed { pt: 78.0 }, .Hug, mem_style)
+                }
+                v.rect("pr-div-${pid}", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+            }
+        }
+        v.spacer("proc-foot-gap", .Hug, .Fixed { pt: 16.0 })
+        let foot = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+        settings_paragraph(mut v, "proc-foot", "CPU values can go above 100% when a process uses more than one core. GPU use per app is not reported.", 620.0, 108u64, foot)
+    }
+}
+
+fn sensor_filter_index(f: SensorFilter) -> u64 {
+    match f {
+        .All => 0u64
+        .Cpu => 1u64
+        .Gpu => 2u64
+        .Ssd => 3u64
+        .Battery => 4u64
+        .Board => 5u64
+        .Other => 6u64
+    }
+}
+
+fn sensor_filter_from(i: u64) -> SensorFilter {
+    match i {
+        0u64 => .All
+        1u64 => .Cpu
+        2u64 => .Gpu
+        3u64 => .Ssd
+        4u64 => .Battery
+        5u64 => .Board
+        _ => .Other
+    }
+}
+
+fn sensor_in_group(r: SensorReading, g: SensorGroup) -> bool {
+    match g {
+        .Cpu => r.group is .Cpu
+        .Gpu => r.group is .Gpu
+        .Ssd => r.group is .Ssd
+        .Battery => r.group is .Battery
+        .Board => r.group is .Board
+        .Other => r.group is .Other
+    }
+}
+
+fn sensor_matches_query(r: SensorReading, query_low: str) -> bool {
+    if query_low == "" { return true }
+    let core_txt = match r.core_label.clone() { .Some(c) => c, .None => "".clone() }
+    let hay = std.text.lower("${r.key} ${r.label_text} ${core_txt}")
+    hay.contains(query_low)
+}
+
+fn sensors_for_group(sensors: Vec<SensorReading>, f: SensorFilter, query_low: str, g: SensorGroup) -> Vec<SensorReading> {
+    let out: Vec<SensorReading> = []
+    for r in sensors.view_of() {
+        if !filter_matches(f, r.group) { continue }
+        if !sensor_in_group(r.clone(), g) { continue }
+        if !sensor_matches_query(r.clone(), query_low.clone()) { continue }
+        out.push(r.clone())
+    }
+    out.sort_by(|a: SensorReading, b: SensorReading| -> std.Ordering {
+        if a.temp_c > b.temp_c { return std.Ordering.Less }
+        if a.temp_c < b.temp_c { return std.Ordering.Greater }
+        a.key.cmp(b.key)
+    })
+    out
+}
+
+pub fn draw_sensors(mut v: ui.View<Msg>, s: AppState) {
+    let t = kitsara_theme(s.settings.appearance.clone())
+    let appearance = s.settings.appearance.clone()
+    let accent = accent_color(appearance.clone())
+    let status_thermal = thermal_color(appearance.clone(), s.snap.status)
+    let status_ink = status_ink_color(appearance.clone(), s.snap.status)
+    let query_low = std.text.lower(s.sensor_query.clone())
+    let sensors = s.snap.sensors.clone()
+    let total_sensors = sensors.len()
+    let filtered_count = 0u64
+    for r in sensors.view_of() {
+        if filter_matches(s.sensor_filter, r.group) && sensor_matches_query(r.clone(), query_low.clone()) { filtered_count += 1u64 }
+    }
+    let c_all = total_sensors
+    let c_cpu = 0u64
+    let c_gpu = 0u64
+    let c_ssd = 0u64
+    let c_bat = 0u64
+    let c_board = 0u64
+    let c_other = 0u64
+    for r in sensors.view_of() {
+        match r.group {
+            .Cpu => c_cpu += 1u64
+            .Gpu => c_gpu += 1u64
+            .Ssd => c_ssd += 1u64
+            .Battery => c_bat += 1u64
+            .Board => c_board += 1u64
+            .Other => c_other += 1u64
+        }
+    }
+    let counts: [u64; 7] = [c_all, c_cpu, c_gpu, c_ssd, c_bat, c_board, c_other]
+    let tab_active = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(ink_color()), radius: 0.0,
+        bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 0.0), hover_color: .Some(ink_color()), text_align: .Some(ui.TextAlign.Left), animate: true,
+    })
+    let tab_idle = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(muted_color()), radius: 0.0,
+        bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 0.0), hover_color: .Some(ink_color()), text_align: .Some(ui.TextAlign.Left), animate: true,
+    })
+    let tab_count = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(faint_color()) })
+    let underline = v.style(ui.Style { bg: .Some(accent) })
+    let underline_none = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let hr = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+    let hr_strong = v.style(ui.Style { bg: .Some(line_color(0.20)) })
+    let field_style = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(ink_color()), radius: 0.0,
+        pad: ui.Insets.xy(0.0, 0.0), bg: .Some(ui.Color.clear()), border: .None,
+    })
+    let search_box = v.style(ui.Style {
+        bg: .Some(panel_color()), border: .Some(line_color(0.24)), border_w: 1.0, radius: 2.0,
+    })
+    v.col("sensors-screen", ui.Box { gap: 0.0, w: .Fill, h: .Hug }) { mut v =>
+        let labels: [str; 7] = ["All", "CPU", "GPU", "Storage", "Battery", "Board", "Other"]
+        let label_ws: [f32; 7] = [22.0, 28.0, 30.0, 46.0, 48.0, 36.0, 36.0]
+        v.row("sensor-tabs", ui.Box { gap: 20.0, h: .Hug, align: .End, w: .Fill, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 8.0, specified: true } }) { mut v =>
+            for i in 0..7u64 {
+                let active = sensor_filter_index(s.sensor_filter) == i
+                let tw = label_ws[i] + 30.0
+                v.col("st-col-${i}", ui.Box { w: .Fixed { pt: tw }, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.row("st-row-${i}", ui.Box { w: .Fixed { pt: tw }, h: .Hug, gap: 6.0, align: .Baseline }) { mut v =>
+                        v.button_box("sf-${i}", labels[i], .Fixed { pt: label_ws[i] }, .Hug, if active { tab_active } else { tab_idle }, Msg.FilterSensors { filter: sensor_filter_from(i) })
+                        v.text_box("st-count-${i}", "${counts[i]}", .Fixed { pt: 24.0 }, .Hug, tab_count)
+                    }
+                    v.rect("st-u-${i}", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: if active { underline } else { underline_none } })
+                }
+            }
+        }
+        v.rect("sensor-tabs-div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+        v.spacer("sensor-search-gap", .Hug, .Fixed { pt: 14.0 })
+        let count_style = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(faint_color()), text_align: .Some(ui.TextAlign.Right) })
+        let sensor_word = if total_sensors == 1u64 { "sensor".clone() } else { "sensors".clone() }
+        v.row("sensor-search-row", ui.Box { gap: 16.0, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, w: .Fill }) { mut v =>
+            v.row("sensor-search-col", ui.Box {
+                style: search_box, w: .Fixed { pt: 264.0 }, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center,
+                pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0, specified: true },
+            }) { mut v =>
+                v.canvas_static("sensor-search-icon", ui.Size { w: 14.0, h: 14.0 }, |mut c: ui.canvas.Ctx| {
+                    draw_search_icon(mut c, faint_color())
+                })
+                v.field("sensor-search", "Name, key or core", s.sensor_query.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: field_style }, |move val: str| -> Msg { .SensorQuery { value: move val } })
+            }
+            v.text("sensors-count", "${filtered_count} of ${total_sensors} ${sensor_word}", count_style)
+        }
+        if total_sensors == 0u64 {
+            v.spacer("sensor-empty-top", .Hug, .Fixed { pt: 20.0 })
+            v.rect("sensor-empty-div1", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+            v.col("sensor-empty", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.xy(0.0, 32.0) }) { mut v =>
+                let et = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+                let ec = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted_color()), text_align: .Some(ui.TextAlign.Center) })
+                v.text("sensor-empty-t", "No temperature sensors available", et)
+                v.text_box("sensor-empty-c", "This machine doesn't report any temperature sensors.", .Fixed { pt: 380.0 }, .Hug, ec)
+            }
+            v.rect("sensor-empty-div2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+        } else if filtered_count == 0u64 {
+            v.spacer("sensor-none-gap", .Hug, .Fixed { pt: 24.0 })
+            v.text("sensor-none", "No sensors match your filter.", muted_style(mut v, t))
+        } else {
+            let temp_style = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(status_ink) })
+            let label_style = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+            let key_style = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(faint_color()), text_align: .Some(ui.TextAlign.Right) })
+            let core_box = v.style(ui.Style {
+                bg: .Some(hex_color_alpha("#f2eadb".clone(), 0.08)), border: .Some(line_color(0.30)), border_w: 1.0, radius: 2.0,
+            })
+            let core_txt = v.style(ui.Style { font: ui.Font.sized(9.0, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
+            let meter_ink = if s.snap.status is .Normal { line_color(0.45) } else { status_thermal }
+            let group_head = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+            let group_sum = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(faint_color()), text_align: .Some(ui.TextAlign.Right) })
+            for gi in 0..6u64 {
+                let g = SENSOR_GROUPS[gi]
+                let list = sensors_for_group(sensors.clone(), s.sensor_filter, query_low.clone(), g)
+                if list.is_empty() { continue }
+                let sum: f32 = 0.0
+                let mx: f32 = list[0u64].temp_c
+                for r in list.view_of() {
+                    sum += r.temp_c
+                    if r.temp_c > mx { mx = r.temp_c }
+                }
+                let avg = sum / list.len().to_f32()
+                let count = list.len()
+                let sw = if count == 1u64 { "sensor".clone() } else { "sensors".clone() }
+                let hot_key = list[0u64].key.clone()
+                let sum_txt = if count > 1u64 {
+                    "${count} ${sw} · avg ${fmt_number(avg, 1u64)} °C · max ${fmt_number(mx, 1u64)} °C · ${hot_key}"
+                } else {
+                    "${count} ${sw} · avg ${fmt_number(avg, 1u64)} °C · max ${fmt_number(mx, 1u64)} °C"
+                }
+                v.col("sensor-group-${g.title()}", ui.Box { w: .Fill, h: .Hug, gap: 0.0, pad: ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                    v.row("sg-head-${g.title()}", ui.Box { gap: 12.0, h: .Hug, align: .Center, justify: .SpaceBetween, w: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0, specified: true } }) { mut v =>
+                        v.text_box("sg-title-${g.title()}", g.title(), .Fixed { pt: 130.0 }, .Hug, group_head)
+                        v.text_box("sg-sum-${g.title()}", sum_txt.clone(), .Fill, .Hug, group_sum)
+                    }
+                    v.rect("sg-div-${g.title()}", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr_strong })
+                    for r in list.view_of() {
+                        let frac = ((r.temp_c - 20.0) / 90.0).clamp(0.0, 1.0)
+                        v.row("sr-${r.key}", ui.Box { gap: 8.0, h: .Fixed { pt: 32.0 }, align: .Center, w: .Fill }) { mut v =>
+                            v.text_box("st-${r.key}", fmt_temp(r.temp_c), .Fixed { pt: 76.0 }, .Hug, temp_style)
+                            draw_meter(mut v, "sb-${r.key}", frac, 84.0, 2.0, meter_ink)
+                            v.text_box("sn-${r.key}", r.label_text.clone(), .Fill, .Hug, label_style)
+                            match r.core_label.clone() {
+                                .Some(c) => {
+                                    v.row("sc-${r.key}", ui.Box { style: core_box, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
+                                        v.text("sc-t-${r.key}", c.clone(), core_txt)
+                                    }
+                                }
+                                .None => { v.spacer("sc-none-${r.key}", .Fixed { pt: 28.0 }, .Hug) }
+                            }
+                            v.text_box("sk-${r.key}", r.key.clone(), .Fixed { pt: 88.0 }, .Hug, key_style)
+                        }
+                        v.rect("sr-div-${r.key}", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn power_measured_sum(cpu_w: Option<f32>, gpu_w: Option<f32>, ane_w: Option<f32>, ram_w: Option<f32>) -> Option<f32> {
+    let sum: f32 = 0.0
+    let measured = false
+    match cpu_w {
+        .Some(v) => {
+            sum += v
+            measured = true
+        }
+        .None => {}
+    }
+    match gpu_w {
+        .Some(v) => {
+            sum += v
+            measured = true
+        }
+        .None => {}
+    }
+    match ane_w {
+        .Some(v) => {
+            sum += v
+            measured = true
+        }
+        .None => {}
+    }
+    match ram_w {
+        .Some(v) => {
+            sum += v
+            measured = true
+        }
+        .None => {}
+    }
+    if measured { Option<f32>.Some(sum) } else { Option<f32>.None }
+}
+
+fn power_chip_total(p: PowerReading) -> Option<f32> {
+    match p.chip_w {
+        .Some(v) => Option<f32>.Some(v),
+        .None => power_measured_sum(p.cpu_w, p.gpu_w, p.ane_w, p.ram_w)
+    }
+}
+
+fn power_system_total(p: PowerReading) -> Option<f32> {
+    match p.sys_w {
+        .Some(v) => Option<f32>.Some(v),
+        .None => power_chip_total(p)
+    }
+}
+
+fn power_note(p: PowerReading) -> str {
+    let measured: u64 = 0u64
+    if p.cpu_w is .Some(_) { measured += 1u64 }
+    if p.gpu_w is .Some(_) { measured += 1u64 }
+    if p.ane_w is .Some(_) { measured += 1u64 }
+    if p.ram_w is .Some(_) { measured += 1u64 }
+    if p.chip_w is .Some(_) { measured += 1u64 }
+    if p.sys_w is .Some(_) { measured += 1u64 }
+    if measured == 0u64 { return "This platform publishes no power; the panel stays empty.".clone() }
+    if measured < 6u64 { return "Measured by the chip where it is available.".clone() }
+    "Measured by the chip".clone()
+}
+
+fn power_scale(p: PowerReading) -> f32 {
+    let scale = match power_system_total(p.clone()) { .Some(v) => v, .None => 0.0 }
+    if scale < 1.0 { scale = 1.0 }
+    match p.cpu_w { .Some(v) => if v > scale { scale = v }, .None => {} }
+    match p.gpu_w { .Some(v) => if v > scale { scale = v }, .None => {} }
+    match p.ane_w { .Some(v) => if v > scale { scale = v }, .None => {} }
+    match p.ram_w { .Some(v) => if v > scale { scale = v }, .None => {} }
+    match p.chip_w { .Some(v) => if v > scale { scale = v }, .None => {} }
+    scale
+}
+
+fn power_frac_opt(value: Option<f32>, scale: f32) -> Option<f32> {
+    match value {
+        .Some(w) => .Some((w / scale).clamp(0.0, 1.0)),
+        .None => .None
+    }
+}
+
+fn power_heading<Msg>(mut v: ui.View<Msg>, t: ui.Theme, key: str, title: str, icon_kind: u64, note: str) {
+    let icon_ink = hex_color("#7d6b5b".clone())
+    let title_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(t.text) })
+    let note_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(t.subtle) })
+    let hr = v.style(ui.Style { bg: .Some(line_color(0.16)) })
+    v.col("phead-${key}", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        let row_pad = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0, specified: true }
+        v.row("phead-row-${key}", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0, pad: row_pad }) { mut v =>
+            v.row("phead-l-${key}", ui.Box { gap: 8.0, h: .Hug, align: .Center }) { mut v =>
+                v.canvas_static("phead-icon-${key}", ui.Size { w: 15.0, h: 15.0 }, |mut c: ui.canvas.Ctx| {
+                    if icon_kind == 4u64 {
+                        draw_power_bolt_icon(mut c, icon_ink)
+                    } else if icon_kind == 7u64 {
+                        draw_battery_icon(mut c, icon_ink)
+                    } else if icon_kind == 8u64 {
+                        draw_clock_icon(mut c, icon_ink)
+                    } else {
+                        draw_nav_icon(mut c, icon_kind, icon_ink)
+                    }
+                })
+                v.text("phead-t-${key}", title, title_st)
+            }
+            if note != "" {
+                v.text_box("phead-note-${key}", note, .Hug, .Hug, note_st)
+            }
+        }
+        v.rect("phead-div-${key}", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+    }
+}
+
+fn power_meter_row<Msg>(mut v: ui.View<Msg>, t: ui.Theme, key: str, label: str, value: str, fraction: Option<f32>, strong: bool, accent: ui.Color, divider: bool) {
+    let lab_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(t.text) })
+    let val_st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(t.text), text_align: .Some(ui.TextAlign.Right),
+    })
+    let hr = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+    v.col("pmr-${key}", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("pmr-row-${key}", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 12.0 }) { mut v =>
+            v.text_box("pmr-l-${key}", label, .Fill, .Hug, lab_st)
+            match fraction {
+                .Some(f) => draw_meter(mut v, "pmr-bar-${key}", f.clamp(0.0, 1.0), 72.0, 2.0, if strong { accent } else { line_color(0.55) }),
+                .None => {}
+            }
+            v.text_box("pmr-v-${key}", value, .Fixed { pt: 108.0 }, .Hug, val_st)
+        }
+        if divider {
+            v.rect("pmr-div-${key}", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+        }
+    }
+}
+
+fn power_info_row<Msg>(mut v: ui.View<Msg>, t: ui.Theme, key: str, label: str, value: str, color: ui.Color, divider: bool) {
+    let lab_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(t.text) })
+    let val_st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(color), text_align: .Some(ui.TextAlign.Right),
+    })
+    let hr = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+    v.col("pir-${key}", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("pir-row-${key}", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 12.0 }) { mut v =>
+            v.text_box("pir-l-${key}", label, .Fill, .Hug, lab_st)
+            v.text_box("pir-v-${key}", value, .Fixed { pt: 108.0 }, .Hug, val_st)
+        }
+        if divider {
+            v.rect("pir-div-${key}", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+        }
+    }
+}
+
+pub fn draw_power(mut v: ui.View<Msg>, s: AppState) {
+    let t = kitsara_theme(s.settings.appearance.clone())
+    let appearance = s.settings.appearance.clone()
+    let accent = accent_color(appearance.clone())
+    let normal_c = thermal_color(appearance.clone(), .Normal)
+    let atencao_c = thermal_color(appearance.clone(), .Atencao)
+    let critico_c = thermal_color(appearance.clone(), .Critico)
+    let p = s.snap.power.clone()
+    let scale = power_scale(p.clone())
+    let total_w = power_system_total(p.clone())
+    let chip_w = power_chip_total(p.clone())
+    let has_disp = p.display_w is .Some(_)
+    let has_dc = p.dc_in_w is .Some(_)
+    v.row("power-grid", ui.Box { gap: 40.0, h: .Hug, align: .Start, w: .Fill }) { mut v =>
+        v.col("power-left", ui.Box { gap: 0.0, h: .Hug, w: .Fill }) { mut v =>
+            power_heading(mut v, t, "draw", "Power draw", 4u64, power_note(p.clone()))
+            if p.mem_total == 0u64 {
+                v.spacer("power-unavail-gap", .Hug, .Fixed { pt: 12.0 })
+                v.text("power-unavail", "Power and clock readings aren't available on this machine.", muted_style(mut v, t))
+            } else {
+                v.spacer("power-big-gap", .Hug, .Fixed { pt: 16.0 })
+                let big = v.style(ui.Style { font: ui.Font.sized(58.0, ui.FACE_MEDIUM), color: .Some(t.text), text_trim: ui.TextTrim.Cap })
+                let big_unit = v.style(ui.Style {
+                    font: ui.Font.sized(22.0, ui.FACE_MEDIUM), color: .Some(t.muted), text_trim: ui.TextTrim.Cap,
+                })
+                let cap = v.style(ui.Style {
+                    font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted),
+                    pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true },
+                })
+                let big_txt = match total_w { .Some(w) => fmt_watts_value(w), .None => "—" }
+                v.row("power-big-row", ui.Box { gap: 6.0, h: .Hug, align: .Baseline }) { mut v =>
+                    v.text_box("power-big", big_txt, .Hug, .Hug, big)
+                    if total_w is .Some(_) {
+                        v.text_box("power-big-unit", "W", .Hug, .Hug, big_unit)
+                    }
+                    v.text_box("power-big-cap", "system total", .Hug, .Hug, cap)
+                }
+                v.spacer("power-rows-gap", .Hug, .Fixed { pt: 16.0 })
+                power_meter_row(mut v, t, "cpu", "CPU", fmt_watts_opt(p.cpu_w), power_frac_opt(p.cpu_w, scale), false, accent, true)
+                power_meter_row(mut v, t, "gpu", "GPU", fmt_watts_opt(p.gpu_w), power_frac_opt(p.gpu_w, scale), false, accent, true)
+                power_meter_row(mut v, t, "ane", "Neural Engine", fmt_watts_opt(p.ane_w), power_frac_opt(p.ane_w, scale), false, accent, true)
+                power_meter_row(mut v, t, "ram", "Memory", fmt_watts_opt(p.ram_w), power_frac_opt(p.ram_w, scale), false, accent, true)
+                power_meter_row(mut v, t, "chip", "Chip total", fmt_watts_opt(chip_w), power_frac_opt(chip_w, scale), false, accent, true)
+                power_meter_row(mut v, t, "sys", "System total", fmt_watts_opt(total_w), power_frac_opt(total_w, scale), true, accent, has_disp || has_dc)
+                if has_disp {
+                    power_meter_row(mut v, t, "display", "Display", fmt_watts_opt(p.display_w), power_frac_opt(p.display_w, scale), false, accent, has_dc)
+                }
+                if has_dc {
+                    power_meter_row(mut v, t, "dcin", "Power input", fmt_watts_opt(p.dc_in_w), power_frac_opt(p.dc_in_w, scale), false, accent, false)
+                }
+                v.spacer("power-copy-gap", .Hug, .Fixed { pt: 12.0 })
+                let copy_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+                settings_paragraph(mut v, "power-copy", "Chip total adds up the CPU, GPU, Neural Engine and memory. System total includes the display, ports and other parts. Low readings at idle are normal.", 430.0, 78u64, copy_st)
+            }
+        }
+        v.col("power-right", ui.Box { gap: 0.0, h: .Hug, w: .Fixed { pt: 300.0 } }) { mut v =>
+            power_heading(mut v, t, "battery", "Battery and memory", 7u64, "")
+            match p.battery_percent {
+                .Some(pct) => {
+                    v.spacer("bat-gap1", .Hug, .Fixed { pt: 12.0 })
+                    let bat_state = match p.battery_plugged {
+                        .Some(true) => if p.battery_charging { "Plugged in · charging" } else { "Plugged in · charged" }
+                        .Some(false) => "On battery"
+                        .None => if p.battery_charging { "Charging" } else { "Battery" }
+                    }
+                    let bat_big = v.style(ui.Style { font: ui.Font.sized(44.0, ui.FACE_MEDIUM), color: .Some(t.text), text_trim: ui.TextTrim.Cap })
+                    let bat_unit = v.style(ui.Style {
+                        font: ui.Font.sized(20.0, ui.FACE_MEDIUM), color: .Some(t.muted), text_trim: ui.TextTrim.Cap,
+                    })
+                    let state_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(t.muted) })
+                    v.row("bat-row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, justify: .SpaceBetween, align: .End }) { mut v =>
+                        v.row("bat-big-row", ui.Box { gap: 2.0, h: .Hug, align: .Baseline }) { mut v =>
+                            v.text_box("bat-pct", "${pct}", .Hug, .Hug, bat_big)
+                            v.text_box("bat-unit", "%", .Hug, .Hug, bat_unit)
+                        }
+                        v.text_box("bat-state", bat_state.clone(), .Hug, .Hug, state_st)
+                    }
+                    v.spacer("bat-gap2", .Hug, .Fixed { pt: 8.0 })
+                    let bat_ink = if pct <= 20u32 { atencao_c } else { line_color(0.75) }
+                    draw_meter(mut v, "bat-bar", pct.to_f32() / 100.0, 300.0, 3.0, bat_ink)
+                }
+                .None => {
+                    v.spacer("bat-none-gap", .Hug, .Fixed { pt: 12.0 })
+                    v.text("bat-none", "No battery on this machine.", muted_style(mut v, t))
+                }
+            }
+            v.spacer("mem-gap", .Hug, .Fixed { pt: 16.0 })
+            if p.mem_total > 0u64 {
+                let used_frac = (p.mem_used.to_f32() / p.mem_total.to_f32()).clamp(0.0, 1.0)
+                power_meter_row(mut v, t, "mem", "Memory in use", "${fmt_bytes(p.mem_used)} / ${fmt_bytes(p.mem_total)}", .Some(used_frac), used_frac >= 0.85, accent, true)
+                let pressure_txt = match p.mem_pressure_pct {
+                    .Some(pct) => {
+                        let label = if pct <= 35.0 { "Low" } else if pct <= 70.0 { "Moderate" } else { "High" }
+                        "${label} · ${fmt_percent(pct)}"
+                    }
+                    .None => "Unavailable".clone()
+                }
+                let pressure_ink = match p.mem_pressure_pct {
+                    .Some(pct) => if pct > 70.0 { critico_c } else if pct > 35.0 { atencao_c } else { normal_c }
+                    .None => faint_color()
+                }
+                power_info_row(mut v, t, "memp", "Memory pressure", pressure_txt, pressure_ink, true)
+                power_info_row(mut v, t, "swap", "Swap in use", fmt_bytes(p.swap_used), ink_color(), false)
+            } else {
+                v.spacer("mem-unavail-gap", .Hug, .Fixed { pt: 8.0 })
+                v.text("mem-unavail", "Memory readings unavailable on this machine.", muted_style(mut v, t))
+            }
+            v.spacer("clocks-gap", .Hug, .Fixed { pt: 32.0 })
+            power_heading(mut v, t, "clocks", "Clocks and fans", 8u64, "")
+            v.spacer("clocks-rows-gap", .Hug, .Fixed { pt: 8.0 })
+            if p.mem_total == 0u64 {
+                v.text("clocks-unavail", "Clock speeds unavailable on this machine.", muted_style(mut v, t))
+            } else {
+                match p.perf_freq_mhz { .Some(f) => power_info_row(mut v, t, "perf", "Performance cores", fmt_frequency(f.to_u64()), ink_color(), true), .None => {} }
+                match p.eff_freq_mhz { .Some(f) => power_info_row(mut v, t, "eff", "Efficiency cores", fmt_frequency(f.to_u64()), ink_color(), true), .None => {} }
+                match p.super_freq_mhz { .Some(f) => power_info_row(mut v, t, "super", "Super cores", fmt_frequency(f.to_u64()), ink_color(), true), .None => {} }
+                if p.gpu_freq_mhz > 0u32 { power_info_row(mut v, t, "gpu", "GPU", fmt_frequency(p.gpu_freq_mhz.to_u64()), ink_color(), true) }
+                if p.cpu_freq_mhz > 0u32 { power_info_row(mut v, t, "cpu", "Fastest core", fmt_frequency(p.cpu_freq_mhz.to_u64()), ink_color(), p.fans.len() > 0u64) }
+            }
+            if p.fans.is_empty() {
+                v.spacer("fans-none-gap", .Hug, .Fixed { pt: 12.0 })
+                let fan_note = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+                settings_paragraph(mut v, "fans-none", "No fan readings on this machine. Fans appear only when the system publishes them.", 290.0, 48u64, fan_note)
+            } else {
+                let fi = 0u64
+                while fi < p.fans.len() {
+                    let fan = p.fans[fi]
+                    let value = match fan.max_rpm {
+                        .Some(mx) => if mx > 0u64 { "${fan.rpm} / ${mx} rpm" } else { "${fan.rpm} rpm" }
+                        .None => "${fan.rpm} rpm"
+                    }
+                    let frac: Option<f32> = match fan.max_rpm {
+                        .Some(mx) => if mx > 0u64 { Option.Some(fan.rpm.to_f32() / mx.to_f32()) } else { Option.None }
+                        .None => Option.None
+                    }
+                    power_meter_row(mut v, t, "fan-${fi}", fan.name.clone(), value, frac, false, accent, fi + 1u64 < p.fans.len())
+                    fi += 1u64
+                }
+            }
+        }
+    }
+}

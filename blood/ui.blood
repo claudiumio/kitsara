@@ -1,0 +1,2305 @@
+namespace kitsara
+
+@derive(Copy, Eq) pub enum Tab { Overview, Cores, Processes, Sensors, Power, Storage, Settings }
+@derive(Copy, Eq) pub enum ProcessSort { Cpu, Memory, Name }
+@derive(Copy, Eq) pub enum SensorFilter { All, Cpu, Gpu, Ssd, Battery, Board, Other }
+@derive(Copy, Eq) pub enum SettingsSection { Appearance, Overview, MenuBar, Support }
+
+pub enum Msg {
+    Quit
+    Tab { tab: Tab }
+    ToggleSidebar
+    ToggleAlerts
+    OpenSettings { section: SettingsSection }
+    SortProcesses { sort: ProcessSort }
+    ProcessQuery { value: str }
+    FilterSensors { filter: SensorFilter }
+    SensorQuery { value: str }
+    ContributorEmailChanged { value: str }
+    ContributorCodeChanged { value: str }
+    RequestContributorCode
+    VerifyContributorCode
+    ToggleAutoCleanup
+    ToggleAIExplanations
+    ToggleShowTemp
+    ToggleShowFox
+    ToggleAnimateFox
+    ToggleReactiveFox
+    ToggleReactiveTemp
+    ToggleCustomize
+    BlockMove { id: str, delta: i32 }
+    BlockToggleVisible { id: str }
+    BlockToggleWidth { id: str }
+    BlockSetWidth { id: str, width: str }
+    BlockCycleSize { id: str }
+    BlockSetSize { id: str, size: str }
+    ResetBlocks
+    AccentInput { value: str }
+    AccentApply
+    AccentPreset { hex: str }
+    ThermalNormalInput { value: str }
+    ThermalAtencaoInput { value: str }
+    ThermalQuenteInput { value: str }
+    ThermalCriticoInput { value: str }
+    ThermalApply
+    ResetThermalColors
+    CycleFont
+    SetFont { font: str }
+    ToggleMotion
+    ToggleAmbient
+    ToggleAmbientReactive
+    ScanStorage
+    CancelScan
+    RefreshTrash
+    RevealTrash
+    StorageToggle { id: str }
+    StorageToggleAllReview
+    StorageCleanSafe
+    StorageMoveSelected
+    StorageConfirmMove
+    StorageCancelConfirm
+    StorageToggleGroup { group: str }
+    StorageDismissResult
+    StorageOpenPrivacy
+    StorageRecheck
+    StorageReveal { path: str }
+}
+
+pub struct AppState {
+    pub logo: ui.ImageId
+    pub snap: Snapshot
+    pub tab: Tab
+    pub process_sort: ProcessSort
+    pub process_query: str
+    pub sensor_filter: SensorFilter
+    pub sensor_query: str
+    pub settings: Settings
+    pub contributor_pending: Vec<ContributorCmd>
+    pub contributor_email: str
+    pub contributor_code: str
+    pub contributor_code_sent: bool
+    pub contributor_verify_pending: bool
+    pub contributor_message: str
+    pub storage_scan: Option<StorageScan>
+    pub storage_selected: Vec<str>
+    pub storage_message: str
+    pub storage_scanning: bool
+    pub storage_busy: bool
+    pub storage_progress: Option<ScanProgress>
+    pub storage_error: str
+    pub storage_result: Option<CleanupOutcome>
+    pub storage_confirming: bool
+    pub storage_open_safe: bool
+    pub storage_open_review: bool
+    pub storage_open_protected: bool
+    pub storage_open_large: bool
+    pub storage_open_history: bool
+    pub storage_pending: Vec<StorageCmd>
+    pub trash: Option<TrashSummary>
+    pub snapshots: Vec<SnapshotInfo>
+    pub now_secs: u64
+    pub history: Vec<HistorySample>
+    pub core_history: Vec<CoreHistorySample>
+    pub audit: Vec<AuditEntry>
+    pub sidebar_collapsed: bool
+    pub settings_section: SettingsSection
+    pub accent_input: str
+    pub thermal_normal_input: str
+    pub thermal_atencao_input: str
+    pub thermal_quente_input: str
+    pub thermal_critico_input: str
+    pub settings_message: str
+    pub alerts_enabled: bool
+}
+
+pub fn status_rgb(s: ThermalStatus) -> (u8, u8, u8) {
+    match s {
+        .Normal => (0u8, 0u8, 0u8)
+        .Atencao => (245u8, 158u8, 11u8)
+        .Quente => (249u8, 115u8, 22u8)
+        .Critico => (239u8, 68u8, 68u8)
+    }
+}
+
+fn tab_from_index(i: u64) -> Tab {
+    match i {
+        0u64 => .Overview
+        1u64 => .Cores
+        2u64 => .Processes
+        3u64 => .Sensors
+        4u64 => .Power
+        5u64 => .Storage
+        _ => .Settings
+    }
+}
+
+fn tab_index(t: Tab) -> u64 {
+    match t {
+        .Overview => 0u64
+        .Cores => 1u64
+        .Processes => 2u64
+        .Sensors => 3u64
+        .Power => 4u64
+        .Storage => 5u64
+        .Settings => 6u64
+    }
+}
+
+fn filter_matches(f: SensorFilter, g: SensorGroup) -> bool {
+    match f {
+        .All => true
+        .Cpu => g is .Cpu
+        .Gpu => g is .Gpu
+        .Ssd => g is .Ssd
+        .Battery => g is .Battery
+        .Board => g is .Board
+        .Other => g is .Other
+    }
+}
+
+fn is_selected(selected: Vec<str>, id: str) -> bool {
+    for x in selected.view_of() {
+        if x == id { return true }
+    }
+    false
+}
+
+fn style_idle<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(t.muted), radius: 0.0,
+        pad: ui.Insets.xy(10.0, 6.0), bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(hex_color_alpha("#ffffff".clone(), 0.06)), hover_color: .Some(t.text),
+        pressed_opacity: .Some(0.88), animate: true,
+    })
+}
+
+fn style_active<Msg>(mut v: ui.View<Msg>, t: ui.Theme, accent: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text), radius: 0.0,
+        pad: ui.Insets.xy(10.0, 6.0), bg: .Some(ui.Color.with_alpha(accent, 0.14)),
+        border: .Some(accent), border_w: 1.0, animate: true,
+    })
+}
+
+fn style_card<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: 0.0,
+        pad: ui.Insets.all(16.0), clip_children: true,
+    })
+}
+
+fn style_list<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: 0.0 })
+}
+
+fn style_field<Msg>(mut v: ui.View<Msg>, t: ui.Theme) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(t.text), radius: 0.0,
+        pad: ui.Insets.xy(8.0, 5.0), bg: .Some(panel_color()), border: .Some(line_color(0.24)), border_w: 1.0,
+        hover_border: .Some(line_color(0.42)),
+    })
+}
+
+fn tab_title(tab: Tab) -> str {
+    match tab {
+        .Overview => "Overview".clone()
+        .Cores => "Cores".clone()
+        .Processes => "Processes".clone()
+        .Sensors => "Sensors".clone()
+        .Power => "Power".clone()
+        .Storage => "Storage".clone()
+        .Settings => "Settings".clone()
+    }
+}
+
+fn tab_subtitle(tab: Tab) -> str {
+    match tab {
+        .Overview => "Temperature, usage and power right now.".clone()
+        .Cores => "Temperature and usage for each core.".clone()
+        .Processes => "What's using CPU and memory right now.".clone()
+        .Sensors => "Raw temperature sensors, grouped by chip region.".clone()
+        .Power => "Power draw, clocks, fans, battery and memory.".clone()
+        .Storage => "Find what is using disk space and clean it safely.".clone()
+        .Settings => "Appearance, Overview layout, menu bar and support.".clone()
+    }
+}
+
+fn hardware_lines(snap: Snapshot) -> (str, str) {
+    let cores = snap.cores.len()
+    let ms = snap.tick_ms
+    let interval = if ms >= 1000u64 {
+        if ms % 1000u64 == 0u64 {
+            "${ms / 1000u64} s".clone()
+        } else {
+            "${ms / 1000u64}.${(ms % 1000u64) / 100u64} s".clone()
+        }
+    } else {
+        "${ms} ms".clone()
+    }
+    let core_word = if cores == 1u64 { "core".clone() } else { "cores".clone() }
+    ("${snap.chip.brand} · ${snap.chip.model}".clone(), "${snap.chip.memory_gb} GB · ${cores} ${core_word} · sample ${snap.seq} · every ${interval}".clone())
+}
+
+fn nav_count(tab: Tab, snap: Snapshot) -> Option<u64> {
+    match tab {
+        .Cores => Option<u64>.Some(snap.cores.len())
+        .Processes => Option<u64>.Some(snap.process_total)
+        .Sensors => Option<u64>.Some(snap.sensor_total)
+        _ => Option<u64>.None
+    }
+}
+
+fn draw_sidebar(mut v: ui.View<Msg>, s: AppState, accent: ui.Color, status_ink: ui.Color) {
+    let appearance = s.settings.appearance.clone()
+    let compact = s.sidebar_collapsed
+    let side_style = v.style(ui.Style { bg: .Some(side_color()) })
+    let logo_ring = if s.snap.general_c is .None || s.snap.status is .Normal { line_color(0.18) } else { status_ink }
+    let logo_style = v.style(ui.Style { radius: 7.0, border: .Some(logo_ring), border_w: 1.5, clip_children: true })
+    let collapse_style = v.style(ui.Style {
+        font: ui.Font.sized(15.0, ui.FACE_MEDIUM), color: .Some(faint_color()), radius: 4.0,
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(hex_color_alpha("#ffffff".clone(), 0.08)), hover_color: .Some(ink_color()),
+        pressed_opacity: .Some(0.8), animate: true,
+    })
+    let brand_style = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
+    let tagline_style = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+    let now_style = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
+    let temp_style = v.style(ui.Style { font: ui.Font.sized(38.0, ui.FACE_BOLD), color: .Some(ink_color()), text_trim: ui.TextTrim.Cap })
+    let unit_style = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
+    let status_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(status_ink) })
+    let dot_style = v.style(ui.Style { bg: .Some(status_ink) })
+    let body_idle = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(faint_color()) })
+    let body_active = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+    let count_idle = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_TABULAR_MONO), color: .Some(faint_color()) })
+    let count_active = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_TABULAR_MONO), color: .Some(muted_color()) })
+    let foot_label = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
+    let contrib_style = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(accent) })
+    let foot_row_style = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(hex_color_alpha("#ffffff".clone(), 0.05)),
+        pressed_opacity: .Some(0.86), animate: true,
+    })
+    let foot_settings_style = v.style(ui.Style {
+        bg: .Some(if s.tab is .Settings { side_active_color() } else { ui.Color.clear() }),
+        hover_bg: .Some(if s.tab is .Settings { side_active_color() } else { hex_color_alpha("#ffffff".clone(), 0.05) }),
+        pressed_opacity: .Some(0.86), animate: true,
+    })
+    let track_on = v.style(ui.Style { bg: .Some(accent_alpha(appearance.clone(), 0.22)), border: .Some(accent_alpha(appearance.clone(), 0.72)), border_w: 1.0, corners: .Capsule, animate: true })
+    let track_off = v.style(ui.Style { bg: .Some(side_active_color()), border: .Some(line_color(0.24)), border_w: 1.0, corners: .Capsule, animate: true })
+    let knob_on = v.style(ui.Style { bg: .Some(accent), corners: .Circle })
+    let knob_off = v.style(ui.Style { bg: .Some(faint_color()), corners: .Circle })
+    let divider_style = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+    let side_w: f32 = if compact { 56.0 } else { 224.0 }
+    v.col("sidebar", ui.Box { style: side_style, w: .Fixed { pt: side_w }, h: .Fill, gap: 0.0 }) { mut v =>
+        if compact {
+            v.col("side-compact-top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 40.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                v.row("logo-row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                    v.image_styled("logo", ui.Size { w: 32.0, h: 32.0 }, s.logo, logo_style)
+                }
+                v.row("collapse-row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                    v.button_box("sidebar-toggle", "»", .Fixed { pt: 28.0 }, .Fixed { pt: 28.0 }, collapse_style, Msg.ToggleSidebar)
+                }
+            }
+            v.spacer("side-gap", .Fill, .Fixed { pt: 88.0 })
+            let items: [Tab; 7] = [Tab.Overview, Tab.Cores, Tab.Processes, Tab.Sensors, Tab.Power, Tab.Storage, Tab.Settings]
+            for i in 0..7u64 {
+                let tab = items[i]
+                if !(tab is .Settings) {
+                    let active = tab_index(tab) == tab_index(s.tab)
+                    let icon_ink = if active { accent } else { hex_color_alpha("#f3ecdf".clone(), 0.35) }
+                    let row_style = v.style(ui.Style {
+                        bg: .Some(if active { side_active_color() } else { ui.Color.clear() }),
+                        hover_bg: .Some(if active { side_active_color() } else { hex_color_alpha("#ffffff".clone(), 0.06) }),
+                        pressed_opacity: .Some(0.86), animate: true,
+                    })
+                    v.row("nav-${i}", ui.Box { style: row_style, w: .Fill, h: .Fixed { pt: 36.0 }, justify: .Center, align: .Center }) { mut v =>
+                        v.on_click(Msg.Tab { tab })
+                        v.canvas_static("nav-icon-${i}", ui.Size { w: 17.0, h: 17.0 }, |mut c: ui.canvas.Ctx| {
+                            draw_nav_icon(mut c, i, icon_ink)
+                        })
+                    }
+                }
+            }
+            v.space()
+            v.rect("side-foot-divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: divider_style })
+            v.col("side-compact-foot", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+                let bell_ink = if s.alerts_enabled { ink_color() } else { line_color(0.5) }
+                v.row("side-alerts-hit", ui.Box { style: foot_row_style, w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(Msg.ToggleAlerts)
+                    v.canvas_static("side-bell", ui.Size { w: 17.0, h: 17.0 }, |mut c: ui.canvas.Ctx| {
+                        draw_bell_icon(mut c, bell_ink)
+                    })
+                }
+                let gear_ink = if s.tab is .Settings { accent } else { muted_color() }
+                v.row("side-settings-hit", ui.Box { style: foot_settings_style, w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(Msg.OpenSettings { section: .Appearance })
+                    v.canvas_static("side-gear", ui.Size { w: 17.0, h: 17.0 }, |mut c: ui.canvas.Ctx| {
+                        draw_nav_icon(mut c, 6u64, gear_ink)
+                    })
+                    if s.settings.contributor {
+                        v.rect("side-contrib-dot", ui.Box { style: dot_style, w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
+                    }
+                }
+            }
+        } else {
+            v.row("side-head", ui.Box {
+                w: .Fill, h: .Hug, gap: 10.0, align: .Center,
+                pad: ui.Insets { left: 20.0, top: 40.0, right: 14.0, bottom: 0.0, specified: true },
+            }) { mut v =>
+                v.image_styled("logo", ui.Size { w: 32.0, h: 32.0 }, s.logo, logo_style)
+                v.col("brand-copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("brand-name", "Kitsara", brand_style)
+                    v.col("brand-taglines", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                        v.text("brand-tagline-1", "Machine", tagline_style)
+                        v.text("brand-tagline-2", "temperature monitor", tagline_style)
+                    }
+                }
+                v.button_box("sidebar-toggle", "«", .Fixed { pt: 22.0 }, .Fixed { pt: 22.0 }, collapse_style, Msg.ToggleSidebar)
+            }
+            v.col("side-now", ui.Box {
+                w: .Fill, h: .Hug, gap: 0.0,
+                pad: ui.Insets { left: 20.0, top: 28.0, right: 20.0, bottom: 0.0, specified: true },
+            }) { mut v =>
+                v.text_box("side-now-label", "Now", .Fixed { pt: 120.0 }, .Hug, now_style)
+                let temp_w = match s.snap.general_c { .Some(_) => temp_display_width(s.snap.general_c, 38.0), .None => 26.0 }
+                let temp_txt = match s.snap.general_c { .Some(v) => fmt_number(v, 1u64), .None => "-".clone() }
+                v.row("side-temp-row", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Baseline }) { mut v =>
+                    v.text_box("side-temp", temp_txt, .Fixed { pt: temp_w }, .Hug, temp_style)
+                    v.text("side-unit", "°C", unit_style)
+                }
+                v.row("side-status", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.rect("side-status-dot", ui.Box { style: dot_style, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                    let label = if s.snap.general_c is .None { "No reading".clone() } else { s.snap.status.label() }
+                    v.text("side-status-label", label, status_style)
+                }
+            }
+            v.col("side-nav", ui.Box {
+                w: .Fill, h: .Hug, gap: 0.0,
+                pad: ui.Insets { left: 0.0, top: 28.0, right: 0.0, bottom: 0.0, specified: true },
+            }) { mut v =>
+                let items: [Tab; 6] = [Tab.Overview, Tab.Cores, Tab.Processes, Tab.Sensors, Tab.Power, Tab.Storage]
+                for i in 0..6u64 {
+                    let tab = items[i]
+                    let active = tab_index(tab) == tab_index(s.tab)
+                    let icon_ink = if active { accent } else { hex_color_alpha("#f3ecdf".clone(), 0.55) }
+                    let row_style = v.style(ui.Style {
+                        bg: .Some(if active { side_active_color() } else { ui.Color.clear() }),
+                        hover_bg: .Some(if active { side_active_color() } else { hex_color_alpha("#ffffff".clone(), 0.06) }),
+                        pressed_opacity: .Some(0.86), animate: true,
+                    })
+                    v.row("nav-${i}", ui.Box {
+                        style: row_style, w: .Fill, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center,
+                        pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 0.0, specified: true },
+                    }) { mut v =>
+                        v.on_click(Msg.Tab { tab })
+                        v.canvas_static("nav-icon-${i}", ui.Size { w: 17.0, h: 17.0 }, |mut c: ui.canvas.Ctx| {
+                            draw_nav_icon(mut c, i, icon_ink)
+                        })
+                        v.text("nav-label-${i}", tab_title(tab), if active { body_active } else { body_idle })
+                        v.space()
+                        match nav_count(tab, s.snap.clone()) {
+                            .Some(count) => v.text("nav-count-${i}", "${count}", if active { count_active } else { count_idle }),
+                            .None => {}
+                        }
+                    }
+                }
+            }
+            v.space()
+            v.rect("side-foot-divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: divider_style })
+            v.col("side-foot", ui.Box {
+                w: .Fill, h: .Hug, gap: 0.0,
+                pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 10.0, specified: true },
+            }) { mut v =>
+                v.row("side-alerts-row", ui.Box { style: foot_row_style, w: .Fill, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0, specified: true } }) { mut v =>
+                    v.on_click(Msg.ToggleAlerts)
+                    v.canvas_static("side-bell", ui.Size { w: 17.0, h: 17.0 }, |mut c: ui.canvas.Ctx| {
+                        draw_bell_icon(mut c, if s.alerts_enabled { muted_color() } else { faint_color() })
+                    })
+                    v.text_box("side-alerts-label", "Critical alerts", .Hug, .Fixed { pt: 17.0 }, foot_label)
+                    v.space()
+                    v.row("alerts-switch", ui.Box {
+                        style: if s.alerts_enabled { track_on } else { track_off },
+                        w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 18.0 }, align: .Center,
+                        justify: if s.alerts_enabled { .End } else { .Start },
+                        pad: ui.Insets.all(3.0),
+                    }) { mut v =>
+                        v.rect("alerts-knob", ui.Box { style: if s.alerts_enabled { knob_on } else { knob_off }, w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 } })
+                    }
+                }
+                v.row("side-settings-row", ui.Box {
+                    style: foot_settings_style, w: .Fill, h: .Fixed { pt: 36.0 }, gap: 10.0, align: .Center,
+                    pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0, specified: true },
+                }) { mut v =>
+                    v.on_click(Msg.OpenSettings { section: .Appearance })
+                    v.canvas_static("side-gear", ui.Size { w: 17.0, h: 17.0 }, |mut c: ui.canvas.Ctx| {
+                        draw_nav_icon(mut c, 6u64, if s.tab is .Settings { accent } else { muted_color() })
+                    })
+                    v.text("side-settings-label", "Settings", foot_label)
+                    v.space()
+                    if s.settings.contributor {
+                        let contrib_dot = v.style(ui.Style { bg: .Some(accent) })
+                        v.row("side-contrib-badge", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            v.rect("side-contrib-dot", ui.Box { style: contrib_dot, w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
+                            v.text("side-contrib-hint", "Contributor", contrib_style)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let appearance = s.settings.appearance.clone()
+    let t = kitsara_theme(appearance.clone())
+    let accent = accent_color(appearance.clone())
+    let ink = thermal_color(appearance.clone(), s.snap.status)
+    let root = v.style(ui.Style { bg: .Some(t.bg) })
+    let card = style_card(mut v, t)
+    let list = style_list(mut v, t)
+    let kicker = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.muted) })
+    let title = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let sub_title = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(t.text) })
+    let body = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(t.text) })
+    let muted = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let small = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let big = v.style(ui.Style { font: ui.Font.sized(30.0, ui.FACE_BOLD), color: .Some(ink), text_trim: ui.TextTrim.Cap })
+    let brand_unit = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(t.muted), text_trim: ui.TextTrim.Cap, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } })
+    let status_style = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(ink) })
+    let tab_idle = style_idle(mut v, t)
+    let tab_active = style_active(mut v, t, accent)
+    let field_style = style_field(mut v, t)
+    let _ = (brand_unit, big, status_style)
+    v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, Msg.OpenSettings { section: .Appearance })
+    v.key(ui.KeyIn.Char { ch: 92u32 }, ui.Mods { cmd: true }, Msg.ToggleSidebar)
+    let ki: u64 = 0u64
+    while ki < 6u64 {
+        let ch = 49u32 + ki.to_u32()
+        v.key(ui.KeyIn.Char { ch }, ui.Mods { cmd: true }, Msg.Tab { tab: tab_from_index(ki) })
+        ki += 1u64
+    }
+    let amb_app = appearance.clone()
+    let amb_status = s.snap.status
+    v.stack("app-root", ui.Box { h: .Fill, w: .Fill, style: root }) { mut v =>
+        v.canvas_static("ambient", ui.Size { w: WIN_W, h: WIN_H }, |mut c: ui.canvas.Ctx| {
+            draw_ambient_grid(mut c, amb_app.clone(), amb_status)
+        })
+        v.row("shell", ui.Box { h: .Fill, w: .Fill, align: .Start }) { mut v =>
+            draw_sidebar(mut v, s.clone(), accent, ink)
+            let header_title = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
+            let header_sub = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
+            let hw_primary = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO), color: .Some(muted_color()), text_align: .Some(ui.TextAlign.Right) })
+            let hw_secondary = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO), color: .Some(faint_color()), text_align: .Some(ui.TextAlign.Right) })
+            let divider_style = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+            let warn_style = v.style(ui.Style {
+                bg: .Some(hex_color_alpha("#e3b152".clone(), 0.08)),
+                border: .Some(hex_color_alpha("#e3b152".clone(), 0.40)), border_w: 1.0, radius: 0.0,
+            })
+            let warn_text = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(hex_color("#e3b152".clone())) })
+            let warn_icon = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(hex_color("#e3b152".clone())) })
+            let (hw1, hw2) = hardware_lines(s.snap.clone())
+            v.col("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                v.col("main-header", ui.Box {
+                    w: .Fill, h: .Hug, gap: 4.0,
+                    pad: ui.Insets { left: 36.0, top: 40.0, right: 36.0, bottom: 16.0, specified: true },
+                }) { mut v =>
+                    v.row("header-row-top", ui.Box { w: .Fill, h: .Hug, gap: 24.0, align: .Baseline, justify: .SpaceBetween }) { mut v =>
+                        v.text_box("header-title", tab_title(s.tab), .Fill, .Hug, header_title)
+                        v.text_box("hw-line1", hw1.clone(), .Hug, .Hug, hw_primary)
+                    }
+                    v.row("header-row-bottom", ui.Box { w: .Fill, h: .Hug, gap: 24.0, align: .Baseline, justify: .SpaceBetween }) { mut v =>
+                        v.text_box("header-subtitle", tab_subtitle(s.tab), .Fill, .Hug, header_sub)
+                        v.text_box("hw-line2", hw2.clone(), .Hug, .Hug, hw_secondary)
+                    }
+                }
+                v.rect("header-divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: divider_style })
+                v.col("main-content", ui.Box {
+                    w: .Fill, h: .Fill, gap: 12.0,
+                    pad: ui.Insets { left: 36.0, top: 24.0, right: 36.0, bottom: 36.0, specified: true },
+                }) { mut v =>
+                    if !s.snap.warnings.is_empty() {
+                        v.col("warnings", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            for wi in 0..s.snap.warnings.len() {
+                                let warn = s.snap.warnings[wi].clone()
+                                v.row("warning-${wi}", ui.Box { style: warn_style, w: .Fill, h: .Hug, gap: 10.0, align: .Start, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                                    v.text("warning-icon-${wi}", "!", warn_icon)
+                                    v.text("warning-text-${wi}", warn.clone(), warn_text)
+                                }
+                            }
+                        }
+                    }
+                    match s.tab {
+                        .Overview => {
+                            v.scroll("overview-scroll", ui.Box { h: .Fill, w: .Fill, gap: 32.0 }, |mut v| {
+                                draw_overview(mut v, s.clone())
+                            })
+                        }
+                        .Cores => {
+                            v.scroll("cores-scroll", ui.Box { h: .Fill, w: .Fill, gap: 20.0 }, |mut v| {
+                                draw_cores(mut v, s.clone())
+                            })
+                        }
+                        .Processes => {
+                            v.scroll("processes-scroll", ui.Box { h: .Fill, w: .Fill, gap: 0.0 }, |mut v| {
+                                draw_processes(mut v, s.clone())
+                            })
+                        }
+                        .Sensors => {
+                            v.scroll("sensors-scroll", ui.Box { h: .Fill, w: .Fill, gap: 0.0 }, |mut v| {
+                                draw_sensors(mut v, s.clone())
+                            })
+                        }
+                        .Power => {
+                            v.scroll("power-scroll", ui.Box { h: .Fill, w: .Fill, gap: 20.0 }, |mut v| {
+                                draw_power(mut v, s.clone())
+                            })
+                        }
+                        .Storage => { draw_storage_tab(mut v, s.clone(), card, list, title, sub_title, body, muted, small, kicker, tab_idle, tab_active, field_style) }
+                        .Settings => { draw_settings_tab(mut v, s.clone(), card, title, sub_title, body, muted, small, kicker, tab_idle, tab_active, field_style) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn storage_date_or_unknown(secs: u64) -> str {
+    if secs == 0u64 { "Unknown date".clone() } else { fmt_short_date_utc(secs) }
+}
+
+fn storage_primary_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg, accent: ui.Color, with_search: bool) {
+    let bg = v.style(ui.Style {
+        bg: .Some(accent), border: .Some(accent), border_w: 1.0, radius: 0.0,
+        hover_opacity: .Some(0.88), pressed_opacity: .Some(0.78), animate: true,
+    })
+    let dark = hex_color("#171310".clone())
+    let txt = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(dark) })
+    v.row("${key}-btn", ui.Box {
+        style: bg, w: .Hug, h: .Fixed { pt: 36.0 }, gap: 6.0, align: .Center,
+        pad: ui.Insets.xy(14.0, 0.0),
+    }) { mut v =>
+        v.on_click(move msg)
+        if with_search {
+            v.canvas_static("${key}-icon", ui.Size { w: 14.0, h: 14.0 }, |mut c: ui.canvas.Ctx| {
+                draw_search_icon(mut c, dark)
+            })
+        }
+        v.text_box("${key}-label", label, .Hug, .Hug, txt)
+    }
+}
+
+fn draw_storage_row(
+    mut v: ui.View<Msg>, prefix: str, idx: u64, item: StorageItem, accent: ui.Color,
+    read_only: bool, checked: bool, ai_enabled: bool,
+    tab_idle: ui.StyleId, tab_active: ui.StyleId,
+    small: ui.StyleId, muted: ui.StyleId, body: ui.StyleId,
+) {
+    let _ = (tab_idle, tab_active, body, small)
+    let owner_style = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_MONO), color: .Some(faint_color()) })
+    let badge_style = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MEDIUM), color: .Some(muted_color()) })
+    let ai_style = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(accent) })
+    let reason_style = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+    let name_style = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+    let size_style = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO), color: .Some(muted_color()), text_align: .Some(ui.TextAlign.Right) })
+    let check_idle = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(muted_color()), radius: 2.0,
+        bg: .Some(ui.Color.clear()), border: .Some(line_color(0.26)), border_w: 1.0,
+        hover_border: .Some(line_color(0.46)), pressed_opacity: .Some(0.82), animate: true,
+        text_align: .Some(ui.TextAlign.Center),
+    })
+    let check_active = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(hex_color("#171310".clone())), radius: 2.0,
+        bg: .Some(accent), border: .Some(accent), border_w: 1.0, pressed_opacity: .Some(0.82), animate: true,
+        text_align: .Some(ui.TextAlign.Center),
+    })
+    let reveal_style = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(muted_color()), radius: 0.0,
+        pad: ui.Insets.xy(6.0, 3.0), bg: .Some(ui.Color.clear()),
+        hover_color: .Some(ink_color()), hover_bg: .Some(line_color(0.06)), pressed_opacity: .Some(0.82), animate: true,
+    })
+    let lock_ink = faint_color()
+    v.row("${prefix}-${idx}", ui.Box {
+        gap: 8.0, align: .Center, h: .Hug,
+        pad: ui.Insets { left: 4.0, top: 5.0, right: 4.0, bottom: 5.0, specified: true },
+    }) { mut v =>
+        if read_only {
+            v.canvas_static("${prefix}-lock-${idx}", ui.Size { w: 15.0, h: 15.0 }, |mut c: ui.canvas.Ctx| {
+                draw_lock_icon(mut c, lock_ink, 15.0)
+            })
+        } else if item.selectable {
+            let label = if checked { "✓" } else { "" }
+            let st = if checked { check_active } else { check_idle }
+            v.button_box("${prefix}-check-${idx}", label, .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, st, Msg.StorageToggle { id: item.id.clone() })
+        } else {
+            v.canvas_static("${prefix}-lock-${idx}", ui.Size { w: 15.0, h: 15.0 }, |mut c: ui.canvas.Ctx| {
+                draw_lock_icon(mut c, lock_ink, 15.0)
+            })
+        }
+        v.col("${prefix}-main-${idx}", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            v.row("${prefix}-line-${idx}", ui.Box { gap: 6.0, align: .Center, h: .Hug }) { mut v =>
+                v.text_box("${prefix}-name-${idx}", item.name.clone(), .Fill, .Hug, name_style)
+                match item.owner.clone() {
+                    .Some(owner) => if owner != "" {
+                        v.text_box("${prefix}-owner-${idx}", owner.clone(), .Hug, .Hug, owner_style)
+                    }
+                    .None => {}
+                }
+                if item.large {
+                    v.text_box("${prefix}-large-${idx}", "Large", .Hug, .Hug, badge_style)
+                }
+            }
+            v.row("${prefix}-sub-${idx}", ui.Box { gap: 6.0, align: .Center, h: .Hug }) { mut v =>
+                v.text_box("${prefix}-reason-${idx}", item.reason.clone(), .Fill, .Hug, reason_style)
+                if ai_enabled {
+                    match item.ai_explanation.clone() {
+                        .Some(ai) => if ai != "" {
+                            v.text_box("${prefix}-ai-${idx}", ai.clone(), .Fill, .Hug, ai_style)
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+        v.text_box("${prefix}-size-${idx}", fmt_bytes(item.size_bytes), .Fixed { pt: 72.0 }, .Hug, size_style)
+        if item.reveal_in_finder {
+            v.button_box("${prefix}-reveal-${idx}", "Reveal", .Fixed { pt: 52.0 }, .Fixed { pt: 24.0 }, reveal_style, Msg.StorageReveal { path: item.path.clone() })
+        }
+    }
+}
+
+fn draw_storage_tab(mut v: ui.View<Msg>, s: AppState, card: ui.StyleId, list: ui.StyleId, title: ui.StyleId, sub_title: ui.StyleId, body: ui.StyleId, muted: ui.StyleId, small: ui.StyleId, kicker: ui.StyleId, tab_idle: ui.StyleId, tab_active: ui.StyleId, field_style: ui.StyleId) {
+    let _ = (card, list, title, sub_title, body, muted, small, kicker, tab_idle, tab_active, field_style)
+    let appearance = s.settings.appearance.clone()
+    let accent = accent_color(appearance.clone())
+    let panel = v.style(ui.Style {
+        bg: .Some(panel_color()), border: .Some(line_color(0.09)), border_w: 1.0, radius: 0.0,
+    })
+    let hr = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+    let subhead = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
+    let empty_title = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
+    let text_body = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(ink_color()) })
+    let text_med = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+    let text_muted = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+    let text_small = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+    let footer_style = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+    let section_label = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(muted_color()) })
+    let green_ink = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(hex_color("#34d399".clone())) })
+    let amber_ink = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(hex_color("#f59e0b".clone())) })
+    let red_ink = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(hex_color("#ef4444".clone())) })
+    let accent_ink = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(accent) })
+    let prim_btn = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(hex_color("#171310".clone())),
+        bg: .Some(accent), border: .Some(accent), border_w: 1.0, radius: 0.0,
+        pad: ui.Insets.xy(10.0, 6.0), hover_opacity: .Some(0.88), pressed_opacity: .Some(0.78), animate: true,
+        text_align: .Some(ui.TextAlign.Center),
+    })
+    let sec_btn = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(ink_color()),
+        bg: .Some(ui.Color.clear()), border: .Some(line_color(0.24)), border_w: 1.0, radius: 0.0,
+        pad: ui.Insets.xy(10.0, 6.0), hover_bg: .Some(side_active_color()), hover_border: .Some(line_color(0.42)),
+        pressed_opacity: .Some(0.84), animate: true, text_align: .Some(ui.TextAlign.Center),
+    })
+    let ghost_btn = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(muted_color()),
+        bg: .Some(ui.Color.clear()), border: .None, radius: 0.0, pad: ui.Insets.xy(6.0, 4.0),
+        hover_color: .Some(ink_color()), hover_bg: .Some(line_color(0.06)), pressed_opacity: .Some(0.82), animate: true,
+        text_align: .Some(ui.TextAlign.Left),
+    })
+    let action_btn = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(muted_color()),
+        bg: .Some(ui.Color.clear()), border: .None, radius: 0.0, pad: ui.Insets.xy(8.0, 4.0),
+        hover_color: .Some(ink_color()), hover_bg: .Some(line_color(0.06)), pressed_opacity: .Some(0.82), animate: true,
+        text_align: .Some(ui.TextAlign.Center),
+    })
+    let clear_box = v.style(ui.Style {
+        bg: .Some(panel_color()), border: .Some(line_color(0.10)), border_w: 1.0,
+        radius: 0.0, pad: ui.Insets.all(12.0),
+    })
+    let stats_strip = v.style(ui.Style {
+        bg: .Some(panel_color()), border: .Some(line_color(0.10)), border_w: 1.0,
+        radius: 0.0, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 14.0, specified: true },
+    })
+    let stats_div = v.style(ui.Style { bg: .Some(line_color(0.10)) })
+    let error_banner = v.style(ui.Style {
+        bg: .Some(hex_color_alpha("#ef4444".clone(), 0.08)), border: .Some(hex_color_alpha("#ef4444".clone(), 0.4)),
+        border_w: 1.0, radius: 0.0, pad: ui.Insets.all(10.0),
+    })
+    let warn_banner = v.style(ui.Style {
+        bg: .Some(hex_color_alpha("#f59e0b".clone(), 0.07)), border: .Some(hex_color_alpha("#f59e0b".clone(), 0.38)),
+        border_w: 1.0, radius: 0.0, pad: ui.Insets.all(10.0),
+    })
+    let good_banner = v.style(ui.Style {
+        bg: .Some(hex_color_alpha("#34d399".clone(), 0.07)), border: .Some(hex_color_alpha("#34d399".clone(), 0.35)),
+        border_w: 1.0, radius: 0.0, pad: ui.Insets.all(10.0),
+    })
+    let bar_track = v.style(ui.Style { bg: .Some(track_color()), corners: .Capsule, clip_children: true })
+    let bar_fill = v.style(ui.Style { bg: .Some(accent), corners: .Capsule })
+    let stat_safe = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(hex_color("#34d399".clone())) })
+    let stat_review = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(hex_color("#f59e0b".clone())) })
+    let stat_protected = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
+    let stat_large = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(muted_color()) })
+    let stat_label = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+
+    v.scroll("storage-scroll", ui.Box { h: .Fill, w: .Fill, gap: 12.0 }, |mut v| {
+        let scan_opt = s.storage_scan.clone()
+        let has_scan = match scan_opt.clone() {
+            .Some(_) => true
+            .None => false
+        }
+        if has_scan || s.storage_scanning {
+            v.col("storage-head", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                v.row("storage-head-row", ui.Box { w: .Fill, gap: 12.0, align: .Center, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 12.0, specified: true } }) { mut v =>
+                    match scan_opt.clone() {
+                        .Some(scan) => {
+                            let used = if scan.disk_total > scan.disk_free { scan.disk_total - scan.disk_free } else { 0u64 }
+                            v.text_box("storage-disk", "${scan.volume_name} · ${fmt_bytes(used)} used of ${fmt_bytes(scan.disk_total)}", .Fill, .Hug, text_med)
+                            v.text_box("storage-free", "${fmt_bytes(scan.disk_free)} free", .Hug, .Hug, text_small)
+                        }
+                        .None => {
+                            v.text_box("storage-disk", "Scanning this machine…", .Fill, .Hug, text_muted)
+                        }
+                    }
+                    if s.storage_scanning {
+                        storage_primary_button(mut v, "storage-cancel", "Cancel scan", move Msg.CancelScan, accent, false)
+                    } else {
+                        storage_primary_button(mut v, "storage-scan", "Scan again", move Msg.ScanStorage, accent, true)
+                    }
+                }
+                match scan_opt.clone() {
+                    .Some(scan) => {
+                        let total = if scan.disk_total > 0u64 { scan.disk_total } else { 1u64 }
+                        let used = if scan.disk_total > scan.disk_free { scan.disk_total - scan.disk_free } else { 0u64 }
+                        let pct = (used.to_f32() / total.to_f32()).clamp(0.0, 1.0)
+                        let rest = (1.0 - pct).max(0.0)
+                        let cols: [ui.GridTrack; 2] = if pct <= 0.0 {
+                            [.Fixed { pt: 0.0 }, .Fr { n: 1.0 }]
+                        } else if rest <= 0.0 {
+                            [.Fr { n: 1.0 }, .Fixed { pt: 0.0 }]
+                        } else {
+                            [.Fr { n: pct }, .Fr { n: rest }]
+                        }
+                        v.grid("storage-used-track", ui.Box { style: bar_track, w: .Fill, h: .Fixed { pt: 4.0 } }, cols, |mut v| {
+                            v.col("storage-used-fill", ui.Box { style: bar_fill, w: .Fill, h: .Fixed { pt: 4.0 } }, |mut _v| {})
+                            v.spacer("storage-used-rest", .Fill, .Fixed { pt: 4.0 })
+                        })
+                        v.spacer("storage-used-gap", .Hug, .Fixed { pt: 12.0 })
+                    }
+                    .None => {}
+                }
+                v.rect("storage-head-hr", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+            }
+        }
+
+        if s.storage_error != "" {
+            v.col("storage-error-banner", ui.Box { style: error_banner, gap: 2.0 }) { mut v =>
+                v.text("storage-error-text", s.storage_error.clone(), red_ink)
+            }
+        }
+
+        if s.storage_message != "" {
+            match s.storage_result.clone() {
+                .None => {
+                    v.col("storage-notice-banner", ui.Box { style: clear_box, gap: 4.0 }) { mut v =>
+                        v.row("storage-notice-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                            v.text_box("storage-notice-text", s.storage_message.clone(), .Fill, .Hug, small)
+                            v.button_styled("storage-notice-dismiss", "Dismiss", sec_btn, Msg.StorageDismissResult)
+                        }
+                    }
+                }
+                .Some(_) => {}
+            }
+        }
+
+        if s.storage_scanning {
+            v.col("storage-scanning", ui.Box { style: clear_box, gap: 6.0 }) { mut v =>
+                v.row("scanning-head", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                    if s.settings.appearance.motion {
+                        ui.kit.spinner(mut v, "scanning-spinner", 13.0, accent)
+                    }
+                    v.text_box("scanning-title", "Scanning", .Fill, .Hug, accent_ink)
+                    let count_text = match s.storage_progress.clone() {
+                        .Some(p) => "${p.scanned_items} items · ${fmt_bytes(p.scanned_bytes)}"
+                        .None => "Starting…".clone()
+                    }
+                    v.text_box("scanning-count", count_text, .Hug, .Hug, small)
+                }
+                let current = match s.storage_progress.clone() {
+                    .Some(p) => match p.current_path.clone() {
+                        .Some(path) => if path != "" { path } else { "Looking through caches, logs and temporary files.".clone() }
+                        .None => "Looking through caches, logs and temporary files.".clone()
+                    }
+                    .None => "Looking through caches, logs and temporary files.".clone()
+                }
+                v.text_box("scanning-path", current, .Fill, .Hug, small)
+                let (safe_so_far, review_so_far, scanned_bytes) = match s.storage_progress.clone() {
+                    .Some(p) => (p.safe_bytes, p.review_bytes, p.scanned_bytes)
+                    .None => (0u64, 0u64, 0u64)
+                }
+                v.row("scanning-found", ui.Box { gap: 12.0, align: .Center, h: .Hug }) { mut v =>
+                    v.text_box("scanning-found-label", "Found so far", .Hug, .Hug, small)
+                    v.text_box("scanning-safe", "${fmt_bytes(safe_so_far)} safe to clean", .Hug, .Hug, green_ink)
+                    v.text_box("scanning-review", "${fmt_bytes(review_so_far)} needs review", .Hug, .Hug, amber_ink)
+                    v.text_box("scanning-total", "of ${fmt_bytes(scanned_bytes)} scanned", .Hug, .Hug, small)
+                    v.space()
+                }
+            }
+        }
+
+        match scan_opt.clone() {
+            .Some(scan) => {
+                if !scan.fda {
+                    v.col("storage-fda", ui.Box { style: warn_banner, gap: 5.0 }) { mut v =>
+                        v.text_box("storage-fda-text", "Some folders are off-limits. Grant Full Disk Access to include them. Denied folders are remembered and skipped until you recheck.", .Fill, .Hug, amber_ink)
+                        v.row("storage-fda-actions", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                            v.button_styled("storage-fda-open", "Open settings", sec_btn, Msg.StorageOpenPrivacy)
+                            let recheck_st = if s.storage_scanning || s.storage_busy { sec_btn } else { prim_btn }
+                            v.button_styled("storage-fda-recheck", "Recheck", recheck_st, Msg.StorageRecheck)
+                            v.space()
+                        }
+                    }
+                }
+                if !scan.warnings.is_empty() {
+                    v.col("storage-warnings", ui.Box { gap: 4.0 }) { mut v =>
+                        let wi: u64 = 0u64
+                        for warning in scan.warnings.view_of() {
+                            v.col("storage-warning-${wi}", ui.Box { style: clear_box, gap: 2.0 }) { mut v =>
+                                v.text_box("storage-warning-text-${wi}", warning.clone(), .Fill, .Hug, small)
+                            }
+                            wi += 1u64
+                        }
+                    }
+                }
+            }
+            .None => {}
+        }
+
+        if !has_scan && !s.storage_scanning {
+            let lead_copy = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+            let side_label_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+            let side_val_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+            v.row("storage-empty", ui.Box { style: panel, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                v.col("empty-copy-col", ui.Box { w: .Fill, h: .Hug, gap: 10.0, pad: ui.Insets.all(20.0) }) { mut v =>
+                    v.text_box("empty-title", "Find the space you forgot about", .Fill, .Hug, empty_title)
+                    settings_paragraph(mut v, "empty-copy", "Kitsara reads caches, logs, developer files, temporary folders and large files. A scan changes nothing. Safe items go to the Trash in one click; the rest waits for you.", 440.0, 72u64, lead_copy)
+                    v.spacer("empty-action-sp", .Hug, .Fixed { pt: 4.0 })
+                    v.row("empty-action-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                        storage_primary_button(mut v, "empty-scan", "Start scan", move Msg.ScanStorage, accent, true)
+                    }
+                }
+                v.rect("empty-card-sep", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: hr })
+                v.col("empty-side", ui.Box { w: .Fixed { pt: 236.0 }, h: .Hug, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+                    v.text_box("empty-side-title", "This machine", .Fill, .Hug, section_label)
+                    v.row("empty-disk-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                        v.text_box("empty-disk-label", "Disk", .Fill, .Hug, side_label_st)
+                        v.text_box("empty-disk-val", "Start a scan", .Hug, .Hug, side_val_st)
+                    }
+                    v.row("empty-ai-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                        v.text_box("empty-ai-label", "AI", .Fill, .Hug, side_label_st)
+                        v.text_box("empty-ai-val", "Checking…", .Hug, .Hug, side_val_st)
+                    }
+                    v.row("empty-trash-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                        v.text_box("empty-trash-label", "Trash", .Fill, .Hug, side_label_st)
+                        let tv = match s.trash.clone() {
+                            .None => "Reading…".clone()
+                            .Some(tr) => if tr.available { "${tr.items.len()} items" } else { "Unavailable".clone() }
+                        }
+                        v.text_box("empty-trash-val", tv, .Hug, .Hug, side_val_st)
+                    }
+                }
+            }
+        }
+
+        match s.storage_result.clone() {
+                .Some(outcome) => {
+                    let moved_any = outcome.moved > 0u64
+                    let banner_style = if moved_any { good_banner } else { warn_banner }
+                    v.col("storage-result", ui.Box { style: banner_style, gap: 4.0 }) { mut v =>
+                        v.row("storage-result-head", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                            let noun = if outcome.moved == 1u64 { "item" } else { "items" }
+                            let headline = if moved_any { "Moved ${outcome.moved} ${noun} to the Trash" } else { "No items were moved to the Trash".clone() }
+                            let ink = if moved_any { green_ink } else { amber_ink }
+                            v.text_box("storage-result-title", headline, .Fill, .Hug, ink)
+                            if moved_any {
+                                v.text_box("storage-result-bytes", fmt_bytes(outcome.moved_bytes), .Hug, .Hug, small)
+                            }
+                            v.button_styled("storage-result-open", "Open Trash", sec_btn, Msg.RevealTrash)
+                            v.button_styled("storage-result-dismiss", "Dismiss", sec_btn, Msg.StorageDismissResult)
+                        }
+                        if moved_any {
+                            v.text_box("storage-result-note", "Space is freed after you empty the Trash. Kitsara never empties it for you.", .Fill, .Hug, small)
+                        }
+                        if outcome.failed > 0u64 {
+                            let failed_noun = if outcome.failed == 1u64 { "item was" } else { "items were" }
+                            v.text_box("storage-result-failed", "${outcome.failed} ${failed_noun} left in place. See History for details.", .Fill, .Hug, amber_ink)
+                        }
+                        let extras = cleanup_warnings(outcome.clone())
+                        let ei: u64 = 0u64
+                        for warning in extras.view_of() {
+                            v.text_box("storage-result-warning-${ei}", warning.clone(), .Fill, .Hug, small)
+                            ei += 1u64
+                        }
+                    }
+                }
+                .None => {}
+        }
+
+        match scan_opt.clone() {
+            .Some(scan) => {
+                let stat_pad = ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0, specified: true }
+                v.row("storage-stats", ui.Box { style: stats_strip, gap: 0.0, h: .Hug, align: .Start, w: .Fill }) { mut v =>
+                    v.col("stat-safe", ui.Box { pad: stat_pad, gap: 3.0, w: .Fill }) { mut v =>
+                        v.text("stat-safe-label", "Safe to clean", stat_label)
+                        v.text("stat-safe-value", fmt_bytes(scan.safe_bytes), stat_safe)
+                    }
+                    v.rect("stat-div1", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 40.0 }, style: stats_div })
+                    v.col("stat-review", ui.Box { pad: stat_pad, gap: 3.0, w: .Fill }) { mut v =>
+                        v.text("stat-review-label", "Needs review", stat_label)
+                        v.text("stat-review-value", fmt_bytes(scan.review_bytes), stat_review)
+                    }
+                    v.rect("stat-div2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 40.0 }, style: stats_div })
+                    v.col("stat-protected", ui.Box { pad: stat_pad, gap: 3.0, w: .Fill }) { mut v =>
+                        v.text("stat-protected-label", "Protected", stat_label)
+                        v.text("stat-protected-value", fmt_bytes(scan.protected_bytes), stat_protected)
+                    }
+                    v.rect("stat-div3", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 40.0 }, style: stats_div })
+                    v.col("stat-large", ui.Box { pad: stat_pad, gap: 3.0, w: .Fill }) { mut v =>
+                        v.text("stat-large-label", "Large items", stat_label)
+                        v.text("stat-large-value", fmt_bytes(scan.large_bytes), stat_large)
+                    }
+                }
+
+                // AI status bar
+                v.row("storage-ai-bar", ui.Box { style: clear_box, gap: 12.0, align: .Center, h: .Hug }) { mut v =>
+                    let ai_detail = match scan.ai.detail.clone() {
+                        .Some(d) => if d != "" { d } else if scan.ai.available { "Explanations stay on this machine.".clone() } else { "The local model is not available, so Kitsara uses its built-in rules.".clone() }
+                        .None => if scan.ai.available { "Explanations stay on this machine.".clone() } else { "The local model is not available, so Kitsara uses its built-in rules.".clone() }
+                    }
+                    v.col("storage-ai-copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                        v.text_box("storage-ai-label", if scan.ai.available { "On-device AI" } else { "Rules only" }, .Fill, .Hug, subhead)
+                        v.text_box("storage-ai-detail", ai_detail, .Fill, .Hug, muted)
+                    }
+                    let ai_hit = v.style(ui.Style {
+                        bg: .Some(ui.Color.clear()), hover_bg: .Some(line_color(0.06)),
+                        pressed_opacity: .Some(0.86), animate: true,
+                    })
+                    v.row("storage-ai-toggle-row", ui.Box { style: ai_hit, w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+                        v.on_click(Msg.ToggleAIExplanations)
+                        v.text_box("storage-ai-toggle-label", "AI explanations", .Hug, .Hug, text_med)
+                        settings_toggle_visual(mut v, "storage-ai-toggle", s.settings.ai_explanations, accent)
+                    }
+                }
+
+                // Safe group
+                v.col("safe-group", ui.Box { style: clear_box, gap: 2.0 }) { mut v =>
+                    v.row("safe-head", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                        let arrow = if s.storage_open_safe { "▾" } else { "▸" }
+                        v.button_box("safe-toggle", "${arrow} Safe to clean", .Fixed { pt: 132.0 }, .Fixed { pt: 26.0 }, ghost_btn, Msg.StorageToggleGroup { group: "safe".clone() })
+                        v.text_box("safe-note", "${scan.safe_items.len()} items · ${fmt_bytes(scan.safe_bytes)}", .Fill, .Hug, small)
+                        let safe_disabled = s.storage_busy || s.storage_scanning || scan.safe_items.is_empty()
+                        v.button_styled("safe-clean", "Clean safe items", if safe_disabled { sec_btn } else { prim_btn }, Msg.StorageCleanSafe)
+                    }
+                    if s.storage_open_safe {
+                        if scan.safe_items.is_empty() {
+                            v.text_box("safe-empty", "No safe items found. That is a good thing.", .Fill, .Hug, muted)
+                        } else {
+                            let idx: u64 = 0u64
+                            for item in scan.safe_items.view_of() {
+                                draw_storage_row(mut v, "safe-row".clone(), idx, item.clone(), accent, true, false, s.settings.ai_explanations, sec_btn, prim_btn, text_small, text_muted, text_body)
+                                idx += 1u64
+                            }
+                        }
+                    }
+                }
+
+                // Review group
+                let selection = prune_selection(scan.review_items.clone(), s.storage_selected.clone())
+                let review_selected_bytes = selected_bytes(scan.review_items.clone(), selection.clone())
+                let selectable_review = selectable_items(scan.review_items.clone())
+                let all_review_selected = !selectable_review.is_empty()
+                if all_review_selected {
+                    for it in selectable_review.view_of() {
+                        if !is_selected(selection.clone(), it.id.clone()) { all_review_selected = false }
+                    }
+                }
+                v.col("review-group", ui.Box { style: clear_box, gap: 2.0 }) { mut v =>
+                    v.row("review-head", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                        let arrow = if s.storage_open_review { "▾" } else { "▸" }
+                        v.button_box("review-toggle", "${arrow} Needs review", .Fixed { pt: 140.0 }, .Fixed { pt: 26.0 }, ghost_btn, Msg.StorageToggleGroup { group: "review".clone() })
+                        v.text_box("review-note", "${scan.review_items.len()} items · ${fmt_bytes(scan.review_bytes)}", .Fill, .Hug, small)
+                        v.button_styled("review-toggle-all", if all_review_selected { "Clear" } else { "Select all" }, sec_btn, Msg.StorageToggleAllReview)
+                    }
+                    if s.storage_open_review {
+                        if scan.review_items.is_empty() {
+                            v.text_box("review-empty", "Nothing needs your attention.", .Fill, .Hug, muted)
+                        } else {
+                            let idx: u64 = 0u64
+                            for item in scan.review_items.view_of() {
+                                let checked = is_selected(selection.clone(), item.id.clone())
+                                draw_storage_row(mut v, "review-row".clone(), idx, item.clone(), accent, false, checked, s.settings.ai_explanations, sec_btn, prim_btn, text_small, text_muted, text_body)
+                                idx += 1u64
+                            }
+                            v.row("review-footer", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                                v.text_box("review-footer-count", "${selection.len()} selected · ${fmt_bytes(review_selected_bytes)}", .Fill, .Hug, muted)
+                                let move_disabled = s.storage_busy || s.storage_scanning || selection.is_empty()
+                                v.button_styled("review-move", "Move selected to Trash", if move_disabled { sec_btn } else { prim_btn }, Msg.StorageMoveSelected)
+                            }
+                        }
+                    }
+                }
+                if s.storage_confirming && !selection.is_empty() {
+                    v.col("storage-confirm", ui.Box { style: warn_banner, gap: 4.0 }) { mut v =>
+                        v.row("storage-confirm-head", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                            let noun = if selection.len() == 1u64 { "item" } else { "items" }
+                            v.text_box("storage-confirm-text", "Move ${selection.len()} ${noun} (${fmt_bytes(review_selected_bytes)}) to the Trash?", .Fill, .Hug, amber_ink)
+                            v.button_styled("storage-confirm-cancel", "Cancel", sec_btn, Msg.StorageCancelConfirm)
+                            let confirm_disabled = s.storage_busy || s.storage_scanning || selection.is_empty()
+                            v.button_styled("storage-confirm-move", "Move to Trash", if confirm_disabled { sec_btn } else { prim_btn }, Msg.StorageConfirmMove)
+                        }
+                        v.text_box("storage-confirm-note", "You can restore these from the Trash until you empty it.", .Fill, .Hug, small)
+                    }
+                }
+
+                // Protected group
+                v.col("protected-group", ui.Box { style: clear_box, gap: 2.0 }) { mut v =>
+                    v.row("protected-head", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                        let arrow = if s.storage_open_protected { "▾" } else { "▸" }
+                        v.button_box("protected-toggle", "${arrow} Protected", .Fixed { pt: 112.0 }, .Fixed { pt: 26.0 }, ghost_btn, Msg.StorageToggleGroup { group: "protected".clone() })
+                        v.text_box("protected-note", "${scan.protected_items.len()} areas · never touched", .Fill, .Hug, small)
+                    }
+                    if s.storage_open_protected {
+                        let idx: u64 = 0u64
+                        for item in scan.protected_items.view_of() {
+                            v.row("protected-row-${idx}", ui.Box {
+                                gap: 6.0, align: .Center, h: .Hug,
+                                pad: ui.Insets { left: 4.0, top: 3.0, right: 4.0, bottom: 3.0, specified: true },
+                            }) { mut v =>
+                                v.text_box("protected-lock-${idx}", "▤", .Fixed { pt: 18.0 }, .Hug, small)
+                                v.text_box("protected-name-${idx}", item.name.clone(), .Fill, .Hug, muted)
+                                v.text_box("protected-size-${idx}", fmt_bytes(item.size_bytes), .Fixed { pt: 72.0 }, .Hug, small)
+                            }
+                            idx += 1u64
+                        }
+                        if !scan.snapshots.is_empty() {
+                            v.col("protected-snapshots", ui.Box { gap: 3.0, pad: ui.Insets { left: 4.0, top: 6.0, right: 4.0, bottom: 4.0, specified: true } }) { mut v =>
+                                v.text("snapshots-title", "Local snapshots", stat_label)
+                                v.text_box("snapshots-note", "macOS manages these. Kitsara shows them but never deletes them.", .Fill, .Hug, muted)
+                                let si: u64 = 0u64
+                                for snapshot in scan.snapshots.view_of() {
+                                    v.row("snapshot-row-${si}", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                                        v.text_box("snapshot-name-${si}", snapshot.name.clone(), .Fill, .Hug, small)
+                                        let date = match snapshot.date.clone() { .Some(d) => d, .None => "No date".clone() }
+                                        v.text_box("snapshot-date-${si}", date, .Hug, .Hug, small)
+                                    }
+                                    si += 1u64
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Large items group
+                v.col("large-group", ui.Box { style: clear_box, gap: 2.0 }) { mut v =>
+                    v.row("large-head", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                        let arrow = if s.storage_open_large { "▾" } else { "▸" }
+                        v.button_box("large-toggle", "${arrow} Large items", .Fixed { pt: 134.0 }, .Fixed { pt: 26.0 }, ghost_btn, Msg.StorageToggleGroup { group: "large".clone() })
+                        v.text_box("large-note", "${scan.large_items.len()} files · read-only", .Fill, .Hug, small)
+                    }
+                    if s.storage_open_large {
+                        if scan.large_items.is_empty() {
+                            v.text_box("large-empty", "No files over 500 MB found.", .Fill, .Hug, muted)
+                        } else {
+                            let idx: u64 = 0u64
+                            for item in scan.large_items.view_of() {
+                                draw_storage_row(mut v, "large-row".clone(), idx, item.clone(), accent, true, false, s.settings.ai_explanations, sec_btn, prim_btn, text_small, text_muted, text_body)
+                                idx += 1u64
+                            }
+                        }
+                        v.text_box("large-footer", "Large files are inventory only. Kitsara does not select, move or delete them.", .Fill, .Hug, footer_style)
+                    }
+                }
+            }
+            .None => {}
+        }
+
+        let trash_count = match s.trash.clone() {
+            .Some(tr) => "${tr.items.len()} items · ${fmt_bytes(tr.total_bytes)}".clone()
+            .None => "Reading…".clone()
+        }
+        v.col("trash-panel", ui.Box { style: panel, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+            v.row("trash-head", ui.Box {
+                w: .Fill, gap: 8.0, align: .Center, h: .Hug,
+                pad: ui.Insets { left: 14.0, top: 9.0, right: 14.0, bottom: 9.0, specified: true },
+            }) { mut v =>
+                v.canvas_static("trash-icon", ui.Size { w: 15.0, h: 15.0 }, |mut c: ui.canvas.Ctx| {
+                    draw_trash_icon(mut c, muted_color())
+                })
+                v.text_box("trash-title", "In Trash", .Hug, .Hug, subhead)
+                v.text_box("trash-note", trash_count, .Fill, .Hug, text_small)
+                v.button_box("trash-refresh", "Refresh", .Fixed { pt: 68.0 }, .Fixed { pt: 28.0 }, action_btn, Msg.RefreshTrash)
+                v.button_box("trash-open", "Open Trash", .Fixed { pt: 96.0 }, .Fixed { pt: 28.0 }, action_btn, Msg.RevealTrash)
+            }
+            v.rect("trash-head-hr", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+            match s.trash.clone() {
+                .None => {
+                    v.row("trash-unavailable-row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 12.0, specified: true } }) { mut v =>
+                        v.text_box("trash-unavailable", "The Trash is not available right now.", .Fill, .Hug, text_muted)
+                    }
+                }
+                .Some(tr) => {
+                    if !tr.available {
+                        let msg = if tr.error != "" { tr.error.clone() } else { "The Trash is not available right now.".clone() }
+                        v.row("trash-unavailable-row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 12.0, specified: true } }) { mut v =>
+                            v.text_box("trash-unavailable", msg, .Fill, .Hug, text_muted)
+                        }
+                    } else if tr.items.is_empty() {
+                        v.row("trash-empty-row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 12.0, specified: true } }) { mut v =>
+                            v.text_box("trash-empty", "Nothing in the Trash.", .Fill, .Hug, text_muted)
+                        }
+                    } else {
+                        let list_h = if tr.items.len() > 7u64 { 320.0 } else { tr.items.len().to_f32() * 56.0 + 4.0 }
+                        v.scroll("trash-scroll", ui.Box { h: .Fixed { pt: list_h }, w: .Fill, gap: 0.0 }, |mut v| {
+                            let ti: u64 = 0u64
+                            for item in tr.items.view_of() {
+                                v.col("trash-item-wrap-${ti}", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                                    v.row("trash-item-${ti}", ui.Box {
+                                        w: .Fill, gap: 10.0, align: .Center, h: .Hug,
+                                        pad: ui.Insets { left: 14.0, top: 9.0, right: 14.0, bottom: 9.0, specified: true },
+                                    }) { mut v =>
+                                        v.canvas_static("trash-item-icon-${ti}", ui.Size { w: 15.0, h: 15.0 }, |mut c: ui.canvas.Ctx| {
+                                            draw_trash_icon(mut c, faint_color())
+                                        })
+                                        v.col("trash-item-main-${ti}", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                                            v.row("trash-item-line-${ti}", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                                                v.text_box("trash-item-name-${ti}", item.name.clone(), .Hug, .Hug, text_med)
+                                                if item.moved_by_kitsara {
+                                                    let moved_style = v.style(ui.Style {
+                                                        font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(accent),
+                                                    })
+                                                    v.text_box("trash-item-moved-${ti}", "Moved by Kitsara", .Hug, .Hug, moved_style)
+                                                }
+                                            }
+                                            v.text_box("trash-item-date-${ti}", storage_date_or_unknown(item.modified_at), .Fill, .Hug, text_small)
+                                        }
+                                        v.text_box("trash-item-size-${ti}", fmt_bytes(item.size_bytes), .Fixed { pt: 74.0 }, .Hug, text_small)
+                                        v.button_box("trash-item-reveal-${ti}", "Reveal", .Fixed { pt: 50.0 }, .Fixed { pt: 24.0 }, ghost_btn, Msg.StorageReveal { path: item.path.clone() })
+                                    }
+                                    let last_item = ti + 1u64 == tr.items.len()
+                                    if !last_item {
+                                        v.rect("trash-item-hr-${ti}", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+                                    }
+                                }
+                                ti += 1u64
+                            }
+                        })
+                    }
+                }
+            }
+            v.rect("trash-footer-hr", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+            v.row("trash-footer-row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0, specified: true } }) { mut v =>
+                v.text_box("trash-footer", "Space is freed only after you empty the Trash. Kitsara never empties it for you.", .Fill, .Hug, footer_style)
+            }
+        }
+
+        let history_count = if s.audit.len() == 1u64 { "1 entry".clone() } else { "${s.audit.len()} entries".clone() }
+        let hist_arrow = if s.storage_open_history { "▾" } else { "▸" }
+        v.col("history-group", ui.Box { style: panel, w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+            v.row("history-head", ui.Box {
+                w: .Fill, gap: 8.0, align: .Center, h: .Hug,
+                pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 8.0, specified: true },
+            }) { mut v =>
+                v.canvas_static("history-icon", ui.Size { w: 15.0, h: 15.0 }, |mut c: ui.canvas.Ctx| {
+                    draw_clock_icon(mut c, muted_color())
+                })
+                v.button_box("history-toggle", "History", .Fixed { pt: 86.0 }, .Fixed { pt: 24.0 }, ghost_btn, Msg.StorageToggleGroup { group: "history".clone() })
+                v.text_box("history-note", history_count, .Fill, .Hug, text_small)
+                v.text_box("history-arrow", hist_arrow, .Fixed { pt: 14.0 }, .Hug, text_small)
+            }
+            if s.storage_open_history {
+                v.rect("history-head-hr", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+                if s.audit.is_empty() {
+                    v.row("history-empty-row", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 10.0, specified: true } }) { mut v =>
+                        v.text_box("history-empty", "No cleanup history yet.", .Fill, .Hug, text_muted)
+                    }
+                } else {
+                    let total = s.audit.len()
+                    let start = if total > 20u64 { total - 20u64 } else { 0u64 }
+                    let shown: u64 = 0u64
+                    let ai = total
+                    while ai > start {
+                        let entry = s.audit[ai - 1u64].clone()
+                        let status = if entry.result == "moved" {
+                            "Moved to Trash".clone()
+                        } else if entry.result == "skipped" {
+                            if entry.error != "" { entry.error.clone() } else { "Left in place".clone() }
+                        } else {
+                            if entry.error != "" { "Failed: ${entry.error}" } else { "Failed: unknown error".clone() }
+                        }
+                        v.row("history-row-${shown}", ui.Box {
+                            w: .Fill, gap: 10.0, align: .Center, h: .Hug,
+                            pad: ui.Insets { left: 14.0, top: 7.0, right: 14.0, bottom: 7.0, specified: true },
+                        }) { mut v =>
+                            v.text_box("history-date-${shown}", fmt_history_date_utc(entry.at), .Fixed { pt: 56.0 }, .Hug, text_small)
+                            v.col("history-main-${shown}", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                                v.text_box("history-path-${shown}", entry.path.clone(), .Fill, .Hug, text_small)
+                                v.text_box("history-status-${shown}", status.clone(), .Fill, .Hug, text_small)
+                            }
+                            v.text_box("history-size-${shown}", fmt_bytes(entry.sizeBytes), .Fixed { pt: 72.0 }, .Hug, text_small)
+                        }
+                        shown += 1u64
+                        ai -= 1u64
+                    }
+                }
+            }
+        }
+
+        let auto_box = v.style(ui.Style {
+            bg: .Some(if s.settings.automatic_cleanup { accent } else { ui.Color.clear() }),
+            border: .Some(if s.settings.automatic_cleanup { accent } else { line_color(0.28) }),
+            border_w: 1.0, radius: 0.0,
+        })
+        v.row("storage-settings-row", ui.Box {
+            style: panel, w: .Fill, h: .Hug, gap: 10.0, align: .Center,
+            pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 10.0, specified: true },
+        }) { mut v =>
+            v.row("storage-auto-click", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                v.on_click(Msg.ToggleAutoCleanup)
+                v.row("storage-auto-box", ui.Box { style: auto_box, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }) { mut v =>
+                    if s.settings.automatic_cleanup {
+                        v.canvas_static("storage-auto-check", ui.Size { w: 11.0, h: 11.0 }, |mut c: ui.canvas.Ctx| {
+                            draw_check_icon(mut c, hex_color("#171310".clone()), 11.0)
+                        })
+                    }
+                }
+                v.text_box("storage-auto-label", "Automatic cleanup", .Hug, .Hug, text_med)
+                v.text_box("storage-auto-note", "Weekly, only safe items. Off by default.", .Fill, .Hug, text_muted)
+            }
+        }
+    })
+}
+
+fn section_button_label(section: SettingsSection) -> str {
+    match section {
+        .Appearance => "Appearance"
+        .Overview => "Overview"
+        .MenuBar => "Menu bar"
+        .Support => "Support Kitsara"
+    }
+}
+
+fn section_index(section: SettingsSection) -> u64 {
+    match section {
+        .Appearance => 0u64
+        .Overview => 1u64
+        .MenuBar => 2u64
+        .Support => 3u64
+    }
+}
+
+fn section_from_index(i: u64) -> SettingsSection {
+    match i {
+        0u64 => .Appearance
+        1u64 => .Overview
+        2u64 => .MenuBar
+        _ => .Support
+    }
+}
+
+fn text_lines(text: str, max_chars: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    let count: u64 = 0u64
+    let words = std.text.split(text, " ")
+    for word in words.view_of() {
+        let wlen = word.len
+        if count == 0u64 {
+            line = word.clone()
+            count = wlen
+        } else if count + 1u64 + wlen <= max_chars {
+            line = "${line} ${word}"
+            count += 1u64 + wlen
+        } else {
+            out.push(line.clone())
+            line = word.clone()
+            count = wlen
+        }
+    }
+    if count > 0u64 { out.push(line.clone()) }
+    out
+}
+
+fn settings_paragraph<Msg>(mut v: ui.View<Msg>, prefix: str, text: str, width: f32, max_chars: u64, style: ui.StyleId) {
+    let font = v.lookup_style(style).font
+    let line_h = ui.Font.effective_pt(font) * 16.0 / 13.0
+    let lines = text_lines(text, max_chars)
+    v.col("${prefix}-lines", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        let i: u64 = 0u64
+        for line in lines.view_of() {
+            v.text_box("${prefix}-${i}", line.clone(), .Fixed { pt: width }, .Fixed { pt: line_h }, style)
+            i += 1u64
+        }
+    }
+}
+
+fn settings_block_note(id: str) -> str {
+    match id {
+        "hero" => "Current reading, gauge and advice".clone()
+        "chart" => "Last 3 minutes".clone()
+        "metrics" => "CPU, GPU, memory and power".clone()
+        "processes" => "The apps using the most CPU".clone()
+        _ => "Overview block".clone()
+    }
+}
+
+fn settings_block_size_label(id: str, size: str) -> str {
+    if id == "chart" {
+        match size {
+            "sm" => "Short".clone()
+            "lg" => "Tall".clone()
+            _ => "Default".clone()
+        }
+    } else if id == "processes" {
+        match size {
+            "sm" => "3 rows".clone()
+            "lg" => "8 rows".clone()
+            _ => "5 rows".clone()
+        }
+    } else if id == "metrics" {
+        match size {
+            "sm" => "Small".clone()
+            "lg" => "Large".clone()
+            _ => "Default".clone()
+        }
+    } else {
+        match size {
+            "sm" => "Compact".clone()
+            "lg" => "Large".clone()
+            _ => "Default".clone()
+        }
+    }
+}
+
+fn settings_tab_width(i: u64) -> f32 {
+    if i == 0u64 { 100.0 } else if i == 1u64 { 84.0 } else if i == 2u64 { 88.0 } else { 118.0 }
+}
+
+fn settings_toggle_visual<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, accent: ui.Color) {
+    let track = v.style(ui.Style {
+        bg: .Some(if checked { ui.Color.with_alpha(accent, 0.24) } else { line_color(0.10) }),
+        border: .Some(if checked { ui.Color.with_alpha(accent, 0.72) } else { line_color(0.26) }),
+        border_w: 1.0, radius: 9.0, corners: .Capsule, animate: true,
+    })
+    let knob = v.style(ui.Style {
+        bg: .Some(if checked { accent } else { faint_color() }),
+        radius: 6.0, corners: .Circle, transition: .Curve(ui.motion.SWIFT.enter),
+    })
+    v.row("${key}-toggle", ui.Box {
+        style: track, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 18.0 },
+        align: .Center, justify: if checked { .End } else { .Start },
+        pad: ui.Insets.all(3.0),
+    }) { mut v =>
+        v.rect("${key}-knob", ui.Box { style: knob, w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 } })
+    }
+}
+
+fn settings_toggle_row<Msg>(
+    mut v: ui.View<Msg>, key: str, label: str, note: str, checked: bool,
+    accent: ui.Color, move msg: Msg, label_st: ui.StyleId, note_st: ui.StyleId, hr_st: ui.StyleId,
+) {
+    v.col("settings-row-${key}", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+        v.row("settings-row-in-${key}", ui.Box {
+            w: .Fill, h: .Hug, gap: 24.0, align: .Start, justify: .SpaceBetween,
+            pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 14.0, specified: true },
+        }) { mut v =>
+            v.on_click(move msg)
+            v.col("settings-row-copy-${key}", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.text_box("settings-row-label-${key}", label, .Fill, .Hug, label_st)
+                if note != "" {
+                    v.text_box("settings-row-note-${key}", note, .Fill, .Hug, note_st)
+                }
+            }
+            settings_toggle_visual(mut v, "settings-row-${key}", checked, accent)
+        }
+        v.rect("settings-row-hr-${key}", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr_st })
+    }
+}
+
+fn draw_settings_tab(mut v: ui.View<Msg>, s: AppState, card: ui.StyleId, title: ui.StyleId, sub_title: ui.StyleId, body: ui.StyleId, muted: ui.StyleId, small: ui.StyleId, kicker: ui.StyleId, tab_idle: ui.StyleId, tab_active: ui.StyleId, field_style: ui.StyleId) {
+    let _ = (card, title, sub_title, body, muted, small, kicker, tab_idle, tab_active)
+    let appearance = s.settings.appearance.clone()
+    let accent = accent_color(appearance.clone())
+    let hr = v.style(ui.Style { bg: .Some(line_color(0.09)) })
+    let panel = v.style(ui.Style {
+        bg: .Some(panel_color()), border: .Some(line_color(0.09)), border_w: 1.0,
+        radius: 0.0, pad: ui.Insets.all(16.0), clip_children: true,
+    })
+    let page_title = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
+    let page_sub = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted_color()) })
+    let section_label = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(muted_color()) })
+    let label_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+    let note_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+    let hex_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(faint_color()) })
+    let warn_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(hex_color("#e3b152".clone())) })
+    let tab_idle_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(muted_color()), hover_color: .Some(ink_color()),
+        radius: 0.0, pad: ui.Insets.all(0.0), animate: true,
+    })
+    let tab_active_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(ink_color()),
+        radius: 0.0, pad: ui.Insets.all(0.0), animate: true,
+    })
+    let tab_line = v.style(ui.Style { bg: .Some(accent) })
+    let tab_line_none = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let seg_group = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), border: .Some(line_color(0.20)), border_w: 1.0, radius: 0.0,
+    })
+    let seg_active = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(ink_color()),
+        bg: .Some(side_active_color()), radius: 0.0, pad: ui.Insets.xy(6.0, 4.0),
+        text_align: .Some(ui.TextAlign.Center), animate: true,
+    })
+    let seg_idle = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(muted_color()),
+        bg: .Some(ui.Color.clear()), radius: 0.0, pad: ui.Insets.xy(6.0, 4.0),
+        hover_color: .Some(ink_color()), hover_bg: .Some(line_color(0.06)), pressed_opacity: .Some(0.84), animate: true,
+        text_align: .Some(ui.TextAlign.Center),
+    })
+    let arrow_btn = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(muted_color()),
+        bg: .Some(ui.Color.clear()), border: .Some(line_color(0.22)), border_w: 1.0, radius: 0.0,
+        hover_bg: .Some(side_active_color()), hover_color: .Some(ink_color()), hover_border: .Some(line_color(0.36)),
+        pressed_opacity: .Some(0.84), animate: true, text_align: .Some(ui.TextAlign.Center),
+    })
+    let arrow_dim = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(line_color(0.26)),
+        bg: .Some(ui.Color.clear()), border: .Some(line_color(0.10)), border_w: 1.0, radius: 0.0,
+        text_align: .Some(ui.TextAlign.Center),
+    })
+    let small_btn = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(ink_color()),
+        bg: .Some(ui.Color.clear()), border: .Some(line_color(0.24)), border_w: 1.0, radius: 0.0,
+        pad: ui.Insets.xy(10.0, 5.0), hover_bg: .Some(side_active_color()), hover_border: .Some(line_color(0.42)),
+        pressed_opacity: .Some(0.84), animate: true, text_align: .Some(ui.TextAlign.Center),
+    })
+    let reset_btn = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(muted_color()),
+        bg: .Some(ui.Color.clear()), border: .Some(line_color(0.24)), border_w: 1.0, radius: 0.0,
+        pad: ui.Insets.xy(11.0, 6.0), hover_bg: .Some(side_active_color()), hover_color: .Some(ink_color()),
+        hover_border: .Some(line_color(0.40)), pressed_opacity: .Some(0.84), animate: true, text_align: .Some(ui.TextAlign.Center),
+    })
+    let vis_btn = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(muted_color()),
+        bg: .Some(ui.Color.clear()), border: .Some(line_color(0.24)), border_w: 1.0, radius: 0.0,
+        pad: ui.Insets.xy(8.0, 6.0), hover_bg: .Some(side_active_color()), hover_color: .Some(ink_color()),
+        hover_border: .Some(line_color(0.42)), pressed_opacity: .Some(0.84), animate: true, text_align: .Some(ui.TextAlign.Center),
+    })
+    let vis_btn_on = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(ink_color()),
+        bg: .Some(hex_color_alpha("#f2eadb".clone(), 0.08)), border: .Some(line_color(0.26)), border_w: 1.0, radius: 0.0,
+        pad: ui.Insets.xy(8.0, 6.0), hover_bg: .Some(side_active_color()), hover_border: .Some(line_color(0.40)),
+        pressed_opacity: .Some(0.84), animate: true, text_align: .Some(ui.TextAlign.Center),
+    })
+    v.col("settings", ui.Box { h: .Fill, w: .Fill, gap: 0.0 }) { mut v =>
+        v.col("settings-head", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+            v.row("settings-tabs-row", ui.Box { w: .Fill, h: .Hug, gap: 24.0, align: .End }) { mut v =>
+                let ti: u64 = 0u64
+                while ti < 4u64 {
+                    let section = section_from_index(ti)
+                    let active = ti == section_index(s.settings_section)
+                    let tw = settings_tab_width(ti)
+                    v.col("settings-tab-col-${ti}", ui.Box { w: .Fixed { pt: tw }, h: .Hug, gap: 8.0 }) { mut v =>
+                        v.row("settings-tab-${ti}", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 7.0, align: .Center }) { mut v =>
+                            v.on_click(Msg.OpenSettings { section })
+                            v.canvas_static("settings-tab-icon-${ti}", ui.Size { w: 15.0, h: 15.0 }, |mut c: ui.canvas.Ctx| {
+                                draw_settings_icon(mut c, ti, if active { accent } else { faint_color() })
+                            })
+                            v.text_box("settings-tab-label-${ti}", section_button_label(section), .Fill, .Hug, if active { tab_active_st } else { tab_idle_st })
+                        }
+                        v.rect("settings-tab-line-${ti}", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: if active { tab_line } else { tab_line_none } })
+                    }
+                    ti += 1u64
+                }
+            }
+            v.rect("settings-tabs-hr", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+        }
+        if s.settings_message != "" {
+            v.spacer("settings-msg-gap", .Hug, .Fixed { pt: 10.0 })
+            v.text_box("settings-message", s.settings_message.clone(), .Fill, .Hug, warn_st)
+        }
+        v.scroll("settings-scroll-${section_index(s.settings_section)}", ui.Box { h: .Fill, w: .Fill, gap: 0.0 }, |mut v| {
+            v.col("settings-body", ui.Box {
+                w: .Fill, h: .Hug, gap: 0.0,
+                pad: ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 32.0, specified: true },
+            }) { mut v =>
+                match s.settings_section {
+                    .Appearance => {
+                        v.col("set-appearance", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                            v.text_box("sa-title", "Appearance", .Fill, .Hug, page_title)
+                            v.spacer("sa-title-sp", .Hug, .Fixed { pt: 6.0 })
+                            v.text_box("sa-sub", "Colors, type and motion. Temperature colors keep the same meaning on every screen.", .Fixed { pt: 540.0 }, .Hug, page_sub)
+                            v.spacer("sa-accent-sp", .Hug, .Fixed { pt: 28.0 })
+                            v.text_box("sa-accent-label", "Accent color", .Fill, .Hug, section_label)
+                            v.spacer("sa-accent-sp2", .Hug, .Fixed { pt: 14.0 })
+                            v.row("accent-presets", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                let pi: u64 = 0u64
+                                let presets = accent_presets()
+                                while pi < presets.len() {
+                                    let hex = presets[pi].clone()
+                                    let active = std.text.lower(hex.clone()) == std.text.lower(appearance.accent.clone())
+                                    let sw = v.style(ui.Style {
+                                        bg: .Some(hex_color(hex.clone())),
+                                        border: .Some(if active { ink_color() } else { line_color(0.18) }),
+                                        border_w: if active { 2.0 } else { 1.0 }, radius: 2.0,
+                                        hover_border: .Some(ink_color()), pressed_opacity: .Some(0.84), animate: true,
+                                    })
+                                    v.row("accent-swatch-${pi}", ui.Box { style: sw, w: .Fixed { pt: 29.0 }, h: .Fixed { pt: 29.0 }, align: .Center, justify: .Center }) { mut v =>
+                                        v.on_click(Msg.AccentPreset { hex: hex.clone() })
+                                        if active {
+                                            v.canvas_static("accent-check-${pi}", ui.Size { w: 15.0, h: 15.0 }, |mut c: ui.canvas.Ctx| {
+                                                draw_check_icon(mut c, hex_color("#171310".clone()), 15.0)
+                                            })
+                                        }
+                                    }
+                                    pi += 1u64
+                                }
+                                v.spacer("accent-sep-sp1", .Fixed { pt: 9.0 }, .Hug)
+                                v.rect("accent-sep", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 22.0 }, style: hr })
+                                v.spacer("accent-sep-sp2", .Fixed { pt: 3.0 }, .Hug)
+                                let cur_sw = v.style(ui.Style {
+                                    bg: .Some(accent), border: .Some(line_color(0.24)), border_w: 1.0, radius: 0.0,
+                                })
+                                v.rect("accent-current-swatch", ui.Box { style: cur_sw, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 22.0 } })
+                                v.field("accent-input", "#rrggbb", s.accent_input.clone(), ui.FieldSpec {
+                                    w: .Fixed { pt: 84.0 }, h: .Fixed { pt: 28.0 }, style: field_style,
+                                }, |move val: str| -> Msg { .AccentInput { value: move val } })
+                                v.text_box("accent-current", std.text.upper(appearance.accent.clone()), .Hug, .Hug, hex_st)
+                                v.button_box("accent-apply", "Apply", .Fixed { pt: 56.0 }, .Fixed { pt: 28.0 }, small_btn, Msg.AccentApply)
+                            }
+                            v.spacer("sa-hr-sp1", .Hug, .Fixed { pt: 18.0 })
+                            v.rect("sa-hr1", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+                            v.spacer("sa-hr-sp2", .Hug, .Fixed { pt: 26.0 })
+                            v.text_box("sa-thermal-label", "Temperature colors", .Fill, .Hug, section_label)
+                            v.spacer("sa-thermal-sp", .Hug, .Fixed { pt: 14.0 })
+                            let tn_sw = v.style(ui.Style { bg: .Some(hex_color(appearance.thermal.normal.clone())), border: .Some(line_color(0.20)), border_w: 1.0, radius: 0.0 })
+                            let ta_sw = v.style(ui.Style { bg: .Some(hex_color(appearance.thermal.atencao.clone())), border: .Some(line_color(0.20)), border_w: 1.0, radius: 0.0 })
+                            let tq_sw = v.style(ui.Style { bg: .Some(hex_color(appearance.thermal.quente.clone())), border: .Some(line_color(0.20)), border_w: 1.0, radius: 0.0 })
+                            let tc_sw = v.style(ui.Style { bg: .Some(hex_color(appearance.thermal.critico.clone())), border: .Some(line_color(0.20)), border_w: 1.0, radius: 0.0 })
+                            let thermal_label = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+                            v.row("thermal-row", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .End, justify: .SpaceBetween }) { mut v =>
+                                v.row("thermal-items", ui.Box { h: .Hug, gap: 12.0, align: .End }) { mut v =>
+                                    v.col("thermal-normal", ui.Box { w: .Fixed { pt: 98.0 }, h: .Hug, gap: 6.0 }) { mut v =>
+                                        v.row("tn-top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                            v.rect("tn-swatch", ui.Box { style: tn_sw, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 20.0 } })
+                                            v.text_box("tn-label", "Normal", .Fixed { pt: 56.0 }, .Hug, thermal_label)
+                                        }
+                                        v.field("tn-input", "#rrggbb", s.thermal_normal_input.clone(), ui.FieldSpec {
+                                            w: .Fixed { pt: 98.0 }, h: .Fixed { pt: 28.0 }, style: field_style,
+                                        }, |move val: str| -> Msg { .ThermalNormalInput { value: move val } })
+                                    }
+                                    v.col("thermal-atencao", ui.Box { w: .Fixed { pt: 98.0 }, h: .Hug, gap: 6.0 }) { mut v =>
+                                        v.row("ta-top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                            v.rect("ta-swatch", ui.Box { style: ta_sw, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 20.0 } })
+                                            v.text_box("ta-label", "Warm", .Fixed { pt: 56.0 }, .Hug, thermal_label)
+                                        }
+                                        v.field("ta-input", "#rrggbb", s.thermal_atencao_input.clone(), ui.FieldSpec {
+                                            w: .Fixed { pt: 98.0 }, h: .Fixed { pt: 28.0 }, style: field_style,
+                                        }, |move val: str| -> Msg { .ThermalAtencaoInput { value: move val } })
+                                    }
+                                    v.col("thermal-quente", ui.Box { w: .Fixed { pt: 98.0 }, h: .Hug, gap: 6.0 }) { mut v =>
+                                        v.row("tq-top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                            v.rect("tq-swatch", ui.Box { style: tq_sw, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 20.0 } })
+                                            v.text_box("tq-label", "Hot", .Fixed { pt: 56.0 }, .Hug, thermal_label)
+                                        }
+                                        v.field("tq-input", "#rrggbb", s.thermal_quente_input.clone(), ui.FieldSpec {
+                                            w: .Fixed { pt: 98.0 }, h: .Fixed { pt: 28.0 }, style: field_style,
+                                        }, |move val: str| -> Msg { .ThermalQuenteInput { value: move val } })
+                                    }
+                                    v.col("thermal-critico", ui.Box { w: .Fixed { pt: 98.0 }, h: .Hug, gap: 6.0 }) { mut v =>
+                                        v.row("tc-top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                            v.rect("tc-swatch", ui.Box { style: tc_sw, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 20.0 } })
+                                            v.text_box("tc-label", "Critical", .Fixed { pt: 56.0 }, .Hug, thermal_label)
+                                        }
+                                        v.field("tc-input", "#rrggbb", s.thermal_critico_input.clone(), ui.FieldSpec {
+                                            w: .Fixed { pt: 98.0 }, h: .Fixed { pt: 28.0 }, style: field_style,
+                                        }, |move val: str| -> Msg { .ThermalCriticoInput { value: move val } })
+                                    }
+                                }
+                                v.button_box("thermal-reset", "Reset colors", .Fixed { pt: 108.0 }, .Fixed { pt: 28.0 }, reset_btn, Msg.ResetThermalColors)
+                            }
+                            v.spacer("sa-hr-sp3", .Hug, .Fixed { pt: 20.0 })
+                            v.rect("sa-hr2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+                            v.spacer("sa-hr-sp4", .Hug, .Fixed { pt: 26.0 })
+                            v.text_box("sa-type-label", "Type", .Fill, .Hug, section_label)
+                            v.spacer("sa-type-sp", .Hug, .Fixed { pt: 14.0 })
+                            let font_ids: [str; 3] = ["editorial", "modern", "technical"]
+                            let font_names: [str; 3] = ["Editorial", "Modern", "Technical"]
+                            let font_descs: [str; 3] = ["Serif numbers, system text", "System text everywhere", "Monospaced numbers"]
+                            let type_name_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
+                            let type_desc_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+                            v.row("type-cards", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { mut v =>
+                                let fi: u64 = 0u64
+                                while fi < 3u64 {
+                                    let fid = font_ids[fi].clone()
+                                    let active = appearance.font == fid
+                                    let cstyle = v.style(ui.Style {
+                                        bg: .Some(if active { ui.Color.with_alpha(accent, 0.08) } else { panel_color() }),
+                                        border: .Some(if active { accent_alpha(appearance.clone(), 0.75) } else { line_color(0.12) }),
+                                        border_w: 1.0, radius: 0.0,
+                                        pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 12.0, specified: true },
+                                        hover_bg: .Some(if active { ui.Color.with_alpha(accent, 0.10) } else { side_active_color() }),
+                                        hover_border: .Some(if active { accent } else { line_color(0.30) }),
+                                        pressed_opacity: .Some(0.88), animate: true, clip_children: true,
+                                    })
+                                    let face = if fid == "technical" { ui.FACE_MONO } else if fid == "editorial" { ui.FACE_MEDIUM } else { ui.FACE_SEMIBOLD }
+                                    let sample_st = v.style(ui.Style {
+                                        font: ui.Font.sized(20.0, face), color: .Some(ink_color()),
+                                        text_trim: ui.TextTrim.Cap,
+                                    })
+                                    v.col("type-card-${fi}", ui.Box {
+                                        style: cstyle, w: .Fill, h: .Fixed { pt: 84.0 }, gap: 2.0,
+                                        align: .Start, justify: .Start,
+                                    }) { mut v =>
+                                        v.on_click(Msg.SetFont { font: fid.clone() })
+                                        v.text_box("type-sample-${fi}", "72.4°", .Fill, .Hug, sample_st)
+                                        v.text_box("type-name-${fi}", font_names[fi].clone(), .Fill, .Hug, type_name_st)
+                                        v.text_box("type-desc-${fi}", font_descs[fi].clone(), .Fill, .Hug, type_desc_st)
+                                    }
+                                    fi += 1u64
+                                }
+                            }
+                            v.spacer("sa-hr-sp5", .Hug, .Fixed { pt: 22.0 })
+                            v.rect("sa-hr3", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+                            v.spacer("sa-hr-sp6", .Hug, .Fixed { pt: 26.0 })
+                            v.text_box("sa-motion-label", "Motion and effects", .Fill, .Hug, section_label)
+                            v.spacer("sa-motion-sp", .Hug, .Fixed { pt: 6.0 })
+                            settings_toggle_row(mut v, "ambient", "Ambient glow", "Soft colored glow and a fine grid in the top corner.", appearance.ambient, accent, move Msg.ToggleAmbient, label_st, note_st, hr)
+                            settings_toggle_row(mut v, "ambient-reactive", "Ambient glow follows thermal state", "Shifts the glow with the thermal state as the machine changes temperature.", appearance.ambient_reactive, accent, move Msg.ToggleAmbientReactive, label_st, note_st, hr)
+                            settings_toggle_row(mut v, "motion", "Motion and transitions", "Use smooth fades and transitions between screens and values.", appearance.motion, accent, move Msg.ToggleMotion, label_st, note_st, hr)
+                        }
+                    }
+                    .Overview => {
+                        let overview = s.settings.overview.clone()
+                        v.col("set-overview", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                            v.text_box("so-title", "Overview", .Fill, .Hug, page_title)
+                            v.spacer("so-title-sp", .Hug, .Fixed { pt: 6.0 })
+                            v.text_box("so-sub", "Choose the order, visibility and size of the blocks on the Overview screen.", .Fixed { pt: 540.0 }, .Hug, page_sub)
+                            v.spacer("so-custom-sp", .Hug, .Fixed { pt: 22.0 })
+                            settings_toggle_row(mut v, "customize", "Customize layout on the Overview screen", "Show move, size and visibility controls directly on the Overview screen.", overview.customize, accent, move Msg.ToggleCustomize, label_st, note_st, hr)
+                            v.spacer("so-blocks-sp", .Hug, .Fixed { pt: 22.0 })
+                            v.text_box("so-blocks-label", "Blocks", .Fill, .Hug, section_label)
+                            v.spacer("so-blocks-sp2", .Hug, .Fixed { pt: 8.0 })
+                            let bi: u64 = 0u64
+                            let size_ids: [str; 3] = ["sm", "md", "lg"]
+                            for block in overview.blocks.view_of() {
+                                let id = block.id.clone()
+                                let block_name_st = v.style(ui.Style {
+                                    font: ui.Font.sized(12.5, ui.FACE_MEDIUM),
+                                    color: .Some(if block.visible { ink_color() } else { faint_color() }),
+                                })
+                                let block_note_st = v.style(ui.Style {
+                                    font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()),
+                                })
+                                v.col("so-block-${id}", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                                    v.row("so-block-head-${id}", ui.Box {
+                                        w: .Fill, h: .Hug, gap: 12.0, align: .Start, justify: .SpaceBetween,
+                                        pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 12.0, specified: true },
+                                    }) { mut v =>
+                                        v.col("so-block-copy-${id}", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                                            v.text_box("so-block-name-${id}", block_label(id.clone()), .Hug, .Hug, block_name_st)
+                                            v.text_box("so-block-note-${id}", settings_block_note(id.clone()), .Fill, .Hug, block_note_st)
+                                        }
+                                        v.row("so-block-actions-${id}", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                                            if block_can_half(id.clone()) {
+                                                v.row("so-width-group-${id}", ui.Box { style: seg_group, w: .Hug, h: .Hug }) { mut v =>
+                                                    if block.width == "half" {
+                                                        v.button_box("so-width-half-${id}", "Half", .Fixed { pt: 60.0 }, .Fixed { pt: 28.0 }, seg_active, Msg.BlockSetWidth { id: id.clone(), width: "half".clone() })
+                                                        v.button_box("so-width-full-${id}", "Full", .Fixed { pt: 60.0 }, .Fixed { pt: 28.0 }, seg_idle, Msg.BlockSetWidth { id: id.clone(), width: "full".clone() })
+                                                    } else {
+                                                        v.button_box("so-width-half-${id}", "Half", .Fixed { pt: 60.0 }, .Fixed { pt: 28.0 }, seg_idle, Msg.BlockSetWidth { id: id.clone(), width: "half".clone() })
+                                                        v.button_box("so-width-full-${id}", "Full", .Fixed { pt: 60.0 }, .Fixed { pt: 28.0 }, seg_active, Msg.BlockSetWidth { id: id.clone(), width: "full".clone() })
+                                                    }
+                                                }
+                                            }
+                                            let first_block = bi == 0u64
+                                            let last_block = bi + 1u64 == overview.blocks.len()
+                                            v.button_box("so-up-${id}", "↑", .Fixed { pt: 28.0 }, .Fixed { pt: 28.0 }, if first_block { arrow_dim } else { arrow_btn }, Msg.BlockMove { id: id.clone(), delta: -1i32 })
+                                            v.button_box("so-down-${id}", "↓", .Fixed { pt: 28.0 }, .Fixed { pt: 28.0 }, if last_block { arrow_dim } else { arrow_btn }, Msg.BlockMove { id: id.clone(), delta: 1i32 })
+                                            v.button_box("so-visible-${id}", if block.visible { "Shown" } else { "Hidden" }, .Fixed { pt: 68.0 }, .Fixed { pt: 28.0 }, if block.visible { vis_btn_on } else { vis_btn }, Msg.BlockToggleVisible { id: id.clone() })
+                                        }
+                                    }
+                                    v.row("so-size-row-${id}", ui.Box {
+                                        w: .Fill, h: .Hug, gap: 12.0, align: .Center,
+                                        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 14.0, specified: true },
+                                    }) { mut v =>
+                                        v.text_box("so-size-label-${id}", "Size", .Hug, .Hug, section_label)
+                                        v.row("so-size-group-${id}", ui.Box { style: seg_group, w: .Hug, h: .Hug }) { mut v =>
+                                            let si: u64 = 0u64
+                                            while si < 3u64 {
+                                                let sz = size_ids[si].clone()
+                                                let is_active = if sz == "md" {
+                                                    block.size != "sm" && block.size != "lg"
+                                                } else {
+                                                    block.size == sz
+                                                }
+                                                let sz_label = settings_block_size_label(id.clone(), sz.clone())
+                                                v.button_box("so-size-${id}-${si}", sz_label, .Fixed { pt: 66.0 }, .Fixed { pt: 28.0 }, if is_active { seg_active } else { seg_idle }, Msg.BlockSetSize { id: id.clone(), size: sz })
+                                                si += 1u64
+                                            }
+                                        }
+                                    }
+                                    v.rect("so-block-hr-${id}", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
+                                }
+                                bi += 1u64
+                            }
+                            v.spacer("so-reset-sp", .Hug, .Fixed { pt: 16.0 })
+                            v.row("so-reset-row", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.space()
+                                v.button_box("so-reset", "Reset to defaults", .Fixed { pt: 128.0 }, .Fixed { pt: 30.0 }, reset_btn, Msg.ResetBlocks)
+                            }
+                        }
+                    }
+                    .MenuBar => {
+                        let tray = s.settings.tray
+                        let preview_box = v.style(ui.Style {
+                            bg: .Some(panel_color()), border: .Some(line_color(0.10)), border_w: 1.0, radius: 0.0,
+                        })
+                        let preview_mono = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(muted_color()) })
+                        let preview_temp = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(ink_color()) })
+                        let preview_hidden = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(faint_color()) })
+                        let preview_dot = if tray.reactive_temperature {
+                            v.style(ui.Style { bg: .Some(thermal_color(appearance.clone(), s.snap.status)) })
+                        } else {
+                            v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+                        }
+                        let preview_logo = v.style(ui.Style { radius: 2.0, clip_children: true })
+                        v.col("set-menubar", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                            v.text_box("sm-title", "Menu bar", .Fill, .Hug, page_title)
+                            v.spacer("sm-title-sp", .Hug, .Fixed { pt: 6.0 })
+                            v.text_box("sm-sub", "Choose what appears next to the clock. Changes apply immediately.", .Fixed { pt: 540.0 }, .Hug, page_sub)
+                            v.spacer("sm-preview-sp", .Hug, .Fixed { pt: 24.0 })
+                            v.row("sm-preview", ui.Box {
+                                style: preview_box, w: .Fill, h: .Fixed { pt: 48.0 }, gap: 10.0, align: .Center,
+                                pad: ui.Insets.xy(14.0, 0.0),
+                            }) { mut v =>
+                                v.text_box("sm-preview-label", "Menu bar preview", .Fill, .Hug, preview_mono)
+                                if tray.show_fox {
+                                    v.image_styled("sm-preview-logo", ui.Size { w: 17.0, h: 17.0 }, s.logo, preview_logo)
+                                }
+                                if tray.show_temperature {
+                                    if tray.reactive_temperature {
+                                        v.rect("sm-preview-dot", ui.Box { style: preview_dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                                    }
+                                    v.text_box("sm-preview-temp", fmt_tray_temp(s.snap.general_c), .Hug, .Hug, preview_temp)
+                                }
+                                if !tray.show_fox && !tray.show_temperature {
+                                    v.text_box("sm-preview-hidden", "Hidden", .Hug, .Hug, preview_hidden)
+                                }
+                            }
+                            v.spacer("sm-contents-sp", .Hug, .Fixed { pt: 24.0 })
+                            v.text_box("sm-contents-label", "Contents", .Fill, .Hug, section_label)
+                            v.spacer("sm-contents-sp2", .Hug, .Fixed { pt: 6.0 })
+                            settings_toggle_row(mut v, "show-temp", "Temperature", "Shows the overall temperature next to the icon.", tray.show_temperature, accent, move Msg.ToggleShowTemp, label_st, note_st, hr)
+                            settings_toggle_row(mut v, "reactive-temp", "Temperature reacts to heat", "Tints the menu bar reading with the thermal state color.", tray.reactive_temperature, accent, move Msg.ToggleReactiveTemp, label_st, note_st, hr)
+                            settings_toggle_row(mut v, "show-fox", "Fox icon", "Shows the fennec fox as the menu bar icon instead of the default mark.", tray.show_fox, accent, move Msg.ToggleShowFox, label_st, note_st, hr)
+                            v.spacer("sm-fox-sp", .Hug, .Fixed { pt: 24.0 })
+                            v.text_box("sm-fox-label", "Fox", .Fill, .Hug, section_label)
+                            v.spacer("sm-fox-sp2", .Hug, .Fixed { pt: 6.0 })
+                            settings_toggle_row(mut v, "animate-fox", "Animate the fox", "Gentle idle loop with slow breathing and an occasional blink.", tray.animate_fox, accent, move Msg.ToggleAnimateFox, label_st, note_st, hr)
+                            settings_toggle_row(mut v, "reactive-fox", "Reacts to temperature", "Glances around when warm, pants and sweats when hot, and shakes with a red glow when critical.", tray.reactive_fox, accent, move Msg.ToggleReactiveFox, label_st, note_st, hr)
+                            v.spacer("sm-fox-note-sp", .Hug, .Fixed { pt: 12.0 })
+                            settings_paragraph(mut v, "sm-fox-note", "Each state uses the same thermal colors as the rest of the app. With animation off, the fox stays in its resting pose.", 600.0, 94u64, note_st)
+                            v.spacer("sm-storage-sp", .Hug, .Fixed { pt: 24.0 })
+                            v.text_box("sm-storage-label", "Storage", .Fill, .Hug, section_label)
+                            v.spacer("sm-storage-sp2", .Hug, .Fixed { pt: 6.0 })
+                            settings_toggle_row(mut v, "auto-cleanup", "Automatic cleanup", "Clean safe items every week. Off by default.", s.settings.automatic_cleanup, accent, move Msg.ToggleAutoCleanup, label_st, note_st, hr)
+                            settings_toggle_row(mut v, "ai-explanations", "Explain storage items with local AI", "Use the on-device model to describe what selected items are before you remove them.", s.settings.ai_explanations, accent, move Msg.ToggleAIExplanations, label_st, note_st, hr)
+                            let last_txt = match s.settings.last_automatic_run {
+                                .Some(at) => "Last automatic run ${fmt_age_secs(s.now_secs, at)}.".clone()
+                                .None => "Automatic cleanup has not run yet.".clone()
+                            }
+                            v.spacer("sm-last-sp", .Hug, .Fixed { pt: 12.0 })
+                            settings_paragraph(mut v, "sc-last", "${last_txt} Only caches, logs, temporary files and build folders are cleaned automatically; review items are never removed.", 600.0, 105u64, note_st)
+                        }
+                    }
+                    .Support => {
+                        let panel_title = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(ink_color()) })
+                        let panel_copy = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
+                        let badge_st = v.style(ui.Style {
+                            font: ui.Font.sized(9.5, ui.FACE_MONO), color: .Some(accent),
+                            border: .Some(ui.Color.with_alpha(accent, 0.45)), border_w: 1.0, radius: 0.0,
+                            pad: ui.Insets.xy(6.0, 2.0),
+                        })
+                        v.col("settings-support", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                            v.text_box("ss-page-title", "Support Kitsara", .Fill, .Hug, page_title)
+                            v.text_box("ss-page-sub", "Kitsara is free and open source. Contributions keep development going.", .Fixed { pt: 540.0 }, .Hug, page_sub)
+                            v.spacer("ss-page-sp", .Hug, .Fixed { pt: 10.0 })
+                            if s.settings.contributor {
+                                v.col("ss-thanks-card", ui.Box { style: panel, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                                    v.row("ss-thanks-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                                        v.text_box("ss-thanks-title", "Thank you for supporting Kitsara", .Fill, .Hug, panel_title)
+                                        v.text_box("ss-badge", "Contributor", .Hug, .Hug, badge_st)
+                                    }
+                                    settings_paragraph(mut v, "ss-thanks-copy", "This machine carries the contributor badge. One-time and monthly donations fund development, fixes and releases.", 640.0, 108u64, panel_copy)
+                                }
+                            } else {
+                                v.col("ss-support-card", ui.Box { style: panel, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                                    v.text_box("ss-kicker", "Support", .Fill, .Hug, section_label)
+                                    v.text_box("ss-title", "Support Kitsara", .Fill, .Hug, panel_title)
+                                    settings_paragraph(mut v, "ss-invite", "Kitsara is free and open source, with no license or locked features. If it helps you, consider a one-time or monthly donation to support development.", 640.0, 112u64, panel_copy)
+                                    v.text_box("ss-email-label", "Email used for your donation", .Fill, .Hug, section_label)
+                                    v.row("ss-email-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                                        v.field("contributor-email", "you@example.com", s.contributor_email.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: field_style }, |move val: str| -> Msg { .ContributorEmailChanged { value: move val } })
+                                        let send_label = if s.contributor_code_sent { "Send new code" } else { "Send code" }
+                                        v.button_box("contributor-send", send_label, .Fixed { pt: 118.0 }, .Fixed { pt: 30.0 }, tab_active, Msg.RequestContributorCode)
+                                    }
+                                    if s.contributor_code_sent {
+                                        v.text_box("ss-code-label", "6-digit code", .Fill, .Hug, section_label)
+                                        v.row("ss-code-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
+                                            v.field("contributor-code", "000000", s.contributor_code.clone(), ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: field_style }, |move val: str| -> Msg { .ContributorCodeChanged { value: move val } })
+                                            let verify_st = if s.contributor_verify_pending || s.contributor_code.len != 6u64 { vis_btn } else { tab_active }
+                                            let verify_label = if s.contributor_verify_pending { "Checking…" } else { "Verify" }
+                                            v.button_box("contributor-verify", verify_label, .Fixed { pt: 138.0 }, .Fixed { pt: 30.0 }, verify_st, Msg.VerifyContributorCode)
+                                        }
+                                    }
+                                }
+                            }
+                            if s.contributor_message != "" {
+                                settings_paragraph(mut v, "contributor-message", s.contributor_message.clone(), 660.0, 118u64, note_st)
+                            }
+                            v.col("settings-about", ui.Box { style: panel, w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                                v.text_box("sa-about-title", "About", .Fill, .Hug, panel_title)
+                                settings_paragraph(mut v, "sa-about-copy", "Kitsara 0.1.0. Temperature monitoring, per-core readings, processes, sensors, power and storage cleanup in one native app.", 640.0, 100u64, panel_copy)
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    }
+}
+
+pub fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Platform } {
+    let now = now_seconds()
+    s.now_secs = now
+    match msg {
+        .Quit => { cmds.quit() }
+        .Tab { tab } => { s.tab = tab }
+        .ToggleSidebar => { s.sidebar_collapsed = !s.sidebar_collapsed }
+        .OpenSettings { section } => {
+            s.tab = .Settings
+            s.settings_section = section
+        }
+        .SortProcesses { sort } => { s.process_sort = sort }
+        .ProcessQuery { value } => { s.process_query = value }
+        .FilterSensors { filter } => { s.sensor_filter = filter }
+        .SensorQuery { value } => { s.sensor_query = value }
+        .ContributorEmailChanged { value } => {
+            s.contributor_email = value
+            s.contributor_message = ""
+        }
+        .ContributorCodeChanged { value } => {
+            s.contributor_code = sanitize_contributor_code(value)
+        }
+        .RequestContributorCode => {
+            let email = normalize_email(s.contributor_email.clone())
+            if email == "" {
+                s.contributor_message = "Enter the email used for your donation.".clone()
+            } else {
+                s.contributor_message = "Sending code...".clone()
+                s.contributor_pending.push(ContributorCmd.RequestCode { email })
+            }
+        }
+        .VerifyContributorCode => {
+            if !s.contributor_verify_pending {
+                let code = s.contributor_code.trim().clone()
+                if code.len != 6u64 {
+                    s.contributor_message = "Enter the 6-digit code from the email.".clone()
+                } else {
+                    s.contributor_verify_pending = true
+                    s.contributor_message = "Checking code...".clone()
+                    s.contributor_pending.push(ContributorCmd.VerifyCode { email: normalize_email(s.contributor_email.clone()), code })
+                }
+            }
+        }
+        .ToggleAlerts => {
+            s.alerts_enabled = Platform.ks_menubar_toggle_alerts() != 0i32
+        }
+        .ToggleAutoCleanup => {
+            s.settings.automatic_cleanup = !s.settings.automatic_cleanup
+            let _ = settings_save(s.settings)
+        }
+        .ToggleAIExplanations => {
+            s.settings.ai_explanations = !s.settings.ai_explanations
+            let _ = settings_save(s.settings)
+        }
+        .ToggleShowTemp => {
+            s.settings.tray.show_temperature = !s.settings.tray.show_temperature
+            let _ = settings_save(s.settings)
+        }
+        .ToggleShowFox => {
+            s.settings.tray.show_fox = !s.settings.tray.show_fox
+            let _ = settings_save(s.settings)
+        }
+        .ToggleAnimateFox => {
+            s.settings.tray.animate_fox = !s.settings.tray.animate_fox
+            let _ = settings_save(s.settings)
+        }
+        .ToggleReactiveFox => {
+            s.settings.tray.reactive_fox = !s.settings.tray.reactive_fox
+            let _ = settings_save(s.settings)
+        }
+        .ToggleReactiveTemp => {
+            s.settings.tray.reactive_temperature = !s.settings.tray.reactive_temperature
+            let _ = settings_save(s.settings)
+        }
+        .ToggleCustomize => {
+            s.settings.overview.customize = !s.settings.overview.customize
+            let _ = settings_save(s.settings)
+        }
+        .BlockMove { id, delta } => {
+            s.settings.overview.blocks = block_move(s.settings.overview.blocks.clone(), id, delta)
+            let _ = settings_save(s.settings)
+        }
+        .BlockToggleVisible { id } => {
+            s.settings.overview.blocks = block_toggle_visible(s.settings.overview.blocks.clone(), id)
+            let _ = settings_save(s.settings)
+        }
+        .BlockToggleWidth { id } => {
+            s.settings.overview.blocks = block_toggle_width(s.settings.overview.blocks.clone(), id)
+            let _ = settings_save(s.settings)
+        }
+        .BlockSetWidth { id, width } => {
+            s.settings.overview.blocks = block_set_width(s.settings.overview.blocks.clone(), id, width)
+            let _ = settings_save(s.settings)
+        }
+        .BlockCycleSize { id } => {
+            s.settings.overview.blocks = block_cycle_size(s.settings.overview.blocks.clone(), id)
+            let _ = settings_save(s.settings)
+        }
+        .BlockSetSize { id, size } => {
+            s.settings.overview.blocks = block_set_size(s.settings.overview.blocks.clone(), id, size)
+            let _ = settings_save(s.settings)
+        }
+        .ResetBlocks => {
+            s.settings.overview.blocks = default_blocks()
+            let _ = settings_save(s.settings)
+        }
+        .AccentInput { value } => { s.accent_input = value }
+        .AccentApply => {
+            if hex_valid(s.accent_input.clone()) {
+                s.settings.appearance.accent = std.text.lower(s.accent_input.clone())
+                s.accent_input = std.text.lower(s.accent_input.clone())
+                let _ = settings_save(s.settings)
+                s.settings_message = ""
+            } else {
+                s.settings_message = "Use a hex color like #f04b2f.".clone()
+            }
+        }
+        .AccentPreset { hex } => {
+            if hex_valid(hex.clone()) {
+                s.settings.appearance.accent = hex.clone()
+                s.accent_input = hex
+                let _ = settings_save(s.settings)
+                s.settings_message = ""
+            }
+        }
+        .ThermalNormalInput { value } => {
+            if hex_valid(value.clone()) {
+                let hex = std.text.lower(value.clone())
+                s.settings.appearance.thermal.normal = hex.clone()
+                s.thermal_normal_input = hex
+                let _ = settings_save(s.settings)
+                s.settings_message = ""
+            } else {
+                s.thermal_normal_input = value
+            }
+        }
+        .ThermalAtencaoInput { value } => {
+            if hex_valid(value.clone()) {
+                let hex = std.text.lower(value.clone())
+                s.settings.appearance.thermal.atencao = hex.clone()
+                s.thermal_atencao_input = hex
+                let _ = settings_save(s.settings)
+                s.settings_message = ""
+            } else {
+                s.thermal_atencao_input = value
+            }
+        }
+        .ThermalQuenteInput { value } => {
+            if hex_valid(value.clone()) {
+                let hex = std.text.lower(value.clone())
+                s.settings.appearance.thermal.quente = hex.clone()
+                s.thermal_quente_input = hex
+                let _ = settings_save(s.settings)
+                s.settings_message = ""
+            } else {
+                s.thermal_quente_input = value
+            }
+        }
+        .ThermalCriticoInput { value } => {
+            if hex_valid(value.clone()) {
+                let hex = std.text.lower(value.clone())
+                s.settings.appearance.thermal.critico = hex.clone()
+                s.thermal_critico_input = hex
+                let _ = settings_save(s.settings)
+                s.settings_message = ""
+            } else {
+                s.thermal_critico_input = value
+            }
+        }
+        .ThermalApply => {
+            if hex_valid(s.thermal_normal_input.clone()) && hex_valid(s.thermal_atencao_input.clone()) && hex_valid(s.thermal_quente_input.clone()) && hex_valid(s.thermal_critico_input.clone()) {
+                s.settings.appearance.thermal = ThermalColors {
+                    normal: std.text.lower(s.thermal_normal_input.clone()),
+                    atencao: std.text.lower(s.thermal_atencao_input.clone()),
+                    quente: std.text.lower(s.thermal_quente_input.clone()),
+                    critico: std.text.lower(s.thermal_critico_input.clone()),
+                }
+                let _ = settings_save(s.settings)
+                s.settings_message = ""
+            } else {
+                s.settings_message = "Every thermal color needs a hex value like #63c999.".clone()
+            }
+        }
+        .ResetThermalColors => {
+            s.settings.appearance.thermal = ThermalColors {
+                normal: DEFAULT_THERMAL_NORMAL.clone(),
+                atencao: DEFAULT_THERMAL_ATENCAO.clone(),
+                quente: DEFAULT_THERMAL_QUENTE.clone(),
+                critico: DEFAULT_THERMAL_CRITICO.clone(),
+            }
+            s.thermal_normal_input = DEFAULT_THERMAL_NORMAL.clone()
+            s.thermal_atencao_input = DEFAULT_THERMAL_ATENCAO.clone()
+            s.thermal_quente_input = DEFAULT_THERMAL_QUENTE.clone()
+            s.thermal_critico_input = DEFAULT_THERMAL_CRITICO.clone()
+            let _ = settings_save(s.settings)
+            s.settings_message = ""
+        }
+        .CycleFont => {
+            let next = if s.settings.appearance.font == "editorial" { "modern" } else if s.settings.appearance.font == "modern" { "technical" } else { "editorial" }
+            s.settings.appearance.font = next.clone()
+            let _ = settings_save(s.settings)
+        }
+        .SetFont { font } => {
+            let valid = font == "editorial" || font == "modern" || font == "technical"
+            if valid {
+                s.settings.appearance.font = font
+                let _ = settings_save(s.settings)
+            }
+        }
+        .ToggleMotion => {
+            s.settings.appearance.motion = !s.settings.appearance.motion
+            let _ = settings_save(s.settings)
+        }
+        .ToggleAmbient => {
+            s.settings.appearance.ambient = !s.settings.appearance.ambient
+            let _ = settings_save(s.settings)
+        }
+        .ToggleAmbientReactive => {
+            s.settings.appearance.ambient_reactive = !s.settings.appearance.ambient_reactive
+            let _ = settings_save(s.settings)
+        }
+        .ScanStorage => {
+            if !s.storage_scanning && !s.storage_busy {
+                s.storage_error = ""
+                s.storage_result = Option<CleanupOutcome>.None
+                s.storage_confirming = false
+                s.storage_selected = []
+                s.storage_scanning = true
+                s.storage_progress = Option<ScanProgress>.None
+                s.storage_message = ""
+                s.storage_pending.push(StorageCmd.Scan { ai_enabled: s.settings.ai_explanations })
+            }
+        }
+        .CancelScan => {
+            if s.storage_scanning {
+                s.storage_pending.push(StorageCmd.Cancel)
+            }
+        }
+        .RefreshTrash => {
+            s.storage_pending.push(StorageCmd.RefreshTrash)
+        }
+        .RevealTrash => {
+            let home = match std.sys.home_dir() { .Some(h) => h, .None => "/" }
+            if Platform.ks_open_trash(std.bytes.of_str(trash_dir(home))) != 0i32 {
+                s.storage_error = "Could not open the Trash.".clone()
+            }
+        }
+        .StorageToggle { id } => {
+            match s.storage_scan.clone() {
+                .Some(scan) => {
+                    s.storage_selected = toggle_plan_selection(scan.review_items.clone(), s.storage_selected.clone(), id)
+                }
+                .None => {}
+            }
+        }
+        .StorageToggleAllReview => {
+            match s.storage_scan.clone() {
+                .Some(scan) => {
+                    let ids = default_selection(scan.review_items.clone())
+                    let all_selected = !ids.is_empty()
+                    for id in ids.view_of() {
+                        if !is_selected(s.storage_selected.clone(), id.clone()) { all_selected = false }
+                    }
+                    if all_selected {
+                        s.storage_selected = []
+                    } else {
+                        s.storage_selected = ids
+                    }
+                }
+                .None => {}
+            }
+        }
+        .StorageCleanSafe => {
+            match s.storage_scan.clone() {
+                .Some(scan) => {
+                    if !s.storage_busy && !s.storage_scanning && !scan.safe_items.is_empty() {
+                        s.storage_confirming = false
+                        s.storage_busy = true
+                        s.storage_error = ""
+                        s.storage_pending.push(StorageCmd.Cleanup { scan_id: scan.scan_id.clone(), item_ids: [], safe_only: true })
+                    }
+                }
+                .None => {}
+            }
+        }
+        .StorageMoveSelected => {
+            match s.storage_scan.clone() {
+                .Some(scan) => {
+                    let selection = prune_selection(scan.review_items.clone(), s.storage_selected.clone())
+                    if !s.storage_busy && !s.storage_scanning && !selection.is_empty() {
+                        s.storage_confirming = true
+                    }
+                }
+                .None => {}
+            }
+        }
+        .StorageConfirmMove => {
+            match s.storage_scan.clone() {
+                .Some(scan) => {
+                    let selection = prune_selection(scan.review_items.clone(), s.storage_selected.clone())
+                    if !s.storage_busy && !s.storage_scanning && !selection.is_empty() {
+                        s.storage_confirming = false
+                        s.storage_busy = true
+                        s.storage_error = ""
+                        s.storage_pending.push(StorageCmd.Cleanup { scan_id: scan.scan_id.clone(), item_ids: selection, safe_only: false })
+                    }
+                }
+                .None => {}
+            }
+        }
+        .StorageCancelConfirm => {
+            s.storage_confirming = false
+        }
+        .StorageToggleGroup { group } => {
+            if group == "safe" { s.storage_open_safe = !s.storage_open_safe }
+            else if group == "review" { s.storage_open_review = !s.storage_open_review }
+            else if group == "protected" { s.storage_open_protected = !s.storage_open_protected }
+            else if group == "large" { s.storage_open_large = !s.storage_open_large }
+            else if group == "history" { s.storage_open_history = !s.storage_open_history }
+        }
+        .StorageDismissResult => {
+            s.storage_result = Option<CleanupOutcome>.None
+            s.storage_message = ""
+        }
+        .StorageOpenPrivacy => {
+            if std.os.target() is .Linux {
+                s.storage_error = "Linux has no Full Disk Access; check file permissions instead.".clone()
+            } else if Platform.ks_open_privacy_settings() != 0i32 {
+                s.storage_error = "Could not open System Settings.".clone()
+            }
+        }
+        .StorageRecheck => {
+            if !s.storage_scanning && !s.storage_busy {
+                let _ = access_reset_save(now)
+                s.storage_error = ""
+                s.storage_result = Option<CleanupOutcome>.None
+                s.storage_confirming = false
+                s.storage_selected = []
+                s.storage_scanning = true
+                s.storage_progress = Option<ScanProgress>.None
+                s.storage_message = ""
+                s.storage_pending.push(StorageCmd.Scan { ai_enabled: s.settings.ai_explanations })
+            }
+        }
+        .StorageReveal { path } => {
+            if Platform.ks_reveal_path(std.bytes.of_str(path)) != 0i32 {
+                s.storage_error = "Could not reveal this item.".clone()
+            }
+        }
+    }
+    cmds
+}
+
+fn block_move(blocks: Vec<BlockLayout>, id: str, delta: i32) -> Vec<BlockLayout> {
+    let out = blocks.clone()
+    let idx: i64 = -1i64
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i].id == id { idx = i.to_i64() }
+        i += 1u64
+    }
+    if idx < 0i64 { return out }
+    let target = idx + delta.to_i64()
+    if target < 0i64 || target >= out.len().to_i64() { return out }
+    let a = out[idx.to_u64()].clone()
+    out[idx.to_u64()] = out[target.to_u64()].clone()
+    out[target.to_u64()] = a
+    out
+}
+
+fn block_toggle_visible(blocks: Vec<BlockLayout>, id: str) -> Vec<BlockLayout> {
+    let out = blocks.clone()
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i].id == id { out[i].visible = !out[i].visible }
+        i += 1u64
+    }
+    out
+}
+
+fn block_toggle_width(blocks: Vec<BlockLayout>, id: str) -> Vec<BlockLayout> {
+    let out = blocks.clone()
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i].id == id && block_can_half(id.clone()) {
+            out[i].width = if out[i].width == "half" { "full".clone() } else { "half".clone() }
+        }
+        i += 1u64
+    }
+    out
+}
+
+fn block_set_width(blocks: Vec<BlockLayout>, id: str, width: str) -> Vec<BlockLayout> {
+    let out = blocks.clone()
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i].id == id && block_can_half(id.clone()) && (width == "half" || width == "full") {
+            out[i].width = width.clone()
+        }
+        i += 1u64
+    }
+    out
+}
+
+fn block_cycle_size(blocks: Vec<BlockLayout>, id: str) -> Vec<BlockLayout> {
+    let out = blocks.clone()
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i].id == id {
+            out[i].size = if out[i].size == "sm" { "md".clone() } else if out[i].size == "md" { "lg".clone() } else { "sm".clone() }
+        }
+        i += 1u64
+    }
+    out
+}
+
+fn block_set_size(blocks: Vec<BlockLayout>, id: str, size: str) -> Vec<BlockLayout> {
+    let out = blocks.clone()
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i].id == id && (size == "sm" || size == "md" || size == "lg") {
+            out[i].size = size.clone()
+        }
+        i += 1u64
+    }
+    out
+}
+

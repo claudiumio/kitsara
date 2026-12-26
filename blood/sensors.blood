@@ -1,0 +1,389 @@
+namespace kitsara
+
+@derive(Copy, Eq) pub enum SensorGroup { Cpu, Gpu, Ssd, Battery, Board, Other }
+
+pub const SENSOR_GROUPS: [SensorGroup; 6] = [
+    SensorGroup.Cpu,
+    SensorGroup.Gpu,
+    SensorGroup.Ssd,
+    SensorGroup.Battery,
+    SensorGroup.Board,
+    SensorGroup.Other,
+]
+
+pub fn SensorGroup.title(s: SensorGroup) -> str {
+    match s {
+        .Cpu => "CPU"
+        .Gpu => "GPU"
+        .Ssd => "Storage"
+        .Battery => "Battery"
+        .Board => "Board and power"
+        .Other => "Other"
+    }
+}
+
+pub fn SensorGroup.rank(s: SensorGroup) -> u8 {
+    match s {
+        .Cpu => 0u8
+        .Gpu => 1u8
+        .Ssd => 2u8
+        .Battery => 3u8
+        .Board => 4u8
+        .Other => 5u8
+    }
+}
+
+fn has_any(haystack: str, needle: str) -> bool {
+    haystack.contains(needle)
+}
+
+/// Excludes keys and labels that do not measure temperature in °C.
+pub fn is_non_temp_sensor(key: str, label: Option<str>) -> bool {
+    if is_non_temp_t_key(key) { return true }
+    match label {
+        .None => false
+        .Some(text) => {
+            let lower = std.text.lower(text)
+            if lower.contains("headroom") { return true }
+            if lower.contains("voltage") && !lower.contains("regulator") && !lower.contains("diode") {
+                return true
+            }
+            false
+        }
+    }
+}
+
+fn is_summary_or_virtual_label(label: Option<str>) -> bool {
+    match label {
+        .None => false
+        .Some(text) => {
+            let lower = std.text.lower(text)
+            lower.contains("max") || lower.contains("min") || lower.contains("aggregate")
+                || lower.contains("virtual") || lower.contains("summary")
+        }
+    }
+}
+
+fn classify_sensor(key: str, label: Option<str>, gpu_set: Vec<str>, is_core: bool) -> SensorGroup {
+    if is_core { return .Cpu }
+    for g in gpu_set.view_of() {
+        if g == key { return .Gpu }
+    }
+    let lower = match label {
+        .Some(text) => std.text.lower(text)
+        .None => ""
+    }
+    if lower != "" {
+        if has_any(lower, "ssd") || has_any(lower, "nand") || has_any(lower, "flash") { return .Ssd }
+        if has_any(lower, "battery") || has_any(lower, "gas gauge") { return .Battery }
+        if has_any(lower, "gpu") && !has_any(lower, "delivery") { return .Gpu }
+        if has_any(lower, "cpu") { return .Cpu }
+        if has_any(lower, "power") || has_any(lower, "delivery") || has_any(lower, "charger")
+            || has_any(lower, "airflow") || has_any(lower, "ambient") || has_any(lower, "board")
+            || has_any(lower, "heatsink") || has_any(lower, "radio") || has_any(lower, "wifi")
+            || has_any(lower, "thunderbolt") || has_any(lower, "usb") || has_any(lower, "memory")
+            || has_any(lower, "fabric") || has_any(lower, "uncore") || has_any(lower, "isp")
+            || has_any(lower, "soc")
+        {
+            return .Board
+        }
+    }
+    if key.starts_with("Tg") { return .Gpu }
+    if key.starts_with("TB") || key.starts_with("TG") { return .Battery }
+    if key == "TCHP" || key.starts_with("TpD") { return .Board }
+    if key.starts_with("Ts") || key == "TH0x" || key == "TH0T" { return .Ssd }
+    if key.starts_with("Tp") || key.starts_with("Te") || key.starts_with("TCM") { return .Cpu }
+    if key.starts_with("Tf") || (label is .Some(_)) { return .Board }
+    let p0 = key.byte(0u64)
+    let p1 = key.byte(1u64)
+    if (p0 == 84u8 && (p1 == 80u8 || p1 == 82u8 || p1 == 87u8 || p1 == 86u8 || p1 == 73u8
+        || p1 == 83u8 || p1 == 68u8 || p1 == 72u8 || p1 == 97u8 || p1 == 109u8 || p1 == 104u8))
+    {
+        return .Board
+    }
+    .Other
+}
+
+/// Legacy classifier kept for label/prefix tests.
+priv fn group_for_key(key: str, label: Option<str>) -> SensorGroup {
+    classify_sensor(key, label, [], false)
+}
+
+pub struct SensorMeta {
+    pub key: str,
+    pub label: Option<str>,
+    pub group: SensorGroup,
+    pub core_slot: Option<u64>,
+}
+
+pub struct SensorCatalog {
+    pub metas: Vec<SensorMeta>,
+    pub platforms: Vec<str>,
+    pub gpu_metric_keys: Vec<str>,
+    pub cpu_fallback_keys: Vec<str>,
+}
+
+pub struct SensorReading {
+    pub code: u32,
+    pub key: str,
+    pub label_text: str,
+    pub temp_c: f32,
+    pub group: SensorGroup,
+    pub core_label: Option<str>,
+}
+
+pub struct GroupTemp {
+    pub group: SensorGroup,
+    pub avg_c: Option<f32>,
+    pub max_c: Option<f32>,
+    pub hottest_key: Option<str>,
+    pub count: u64,
+}
+
+pub struct TempReport {
+    pub general_c: Option<f32>,
+    pub cpu_c: Option<f32>,
+    pub gpu_c: Option<f32>,
+    pub core_temps: Vec<Option<f32>>,
+    pub groups: Vec<GroupTemp>,
+    pub sensors: Vec<SensorReading>,
+}
+
+fn same_label(a: Option<str>, b: Option<str>) -> bool {
+    match (a, b) {
+        (.None, .None) => true
+        (.Some(x), .Some(y)) => x == y
+        _ => false
+    }
+}
+
+fn same_sibling(a: SensorMeta, b: SensorMeta) -> bool {
+    if !same_label(a.label, b.label) { return false }
+    if a.key.len() != 4u64 || b.key.len() != 4u64 { return false }
+    if a.key.byte(0u64) != b.key.byte(0u64) || a.key.byte(1u64) != b.key.byte(1u64)
+        || a.key.byte(2u64) != b.key.byte(2u64)
+    {
+        return false
+    }
+    let ab = a.key.byte(3u64)
+    let bb = b.key.byte(3u64)
+    if ab < 255u8 && ab + 1u8 == bb { return true }
+    if (a.label is .Some(_)) && ab == 57u8 && bb == 65u8 { return true }
+    false
+}
+
+fn dedup_pairs(metas: Vec<SensorMeta>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < metas.len() {
+        let end = i + 1u64
+        while end < metas.len() && same_sibling(metas[end - 1u64], metas[end]) {
+            end += 1u64
+        }
+        let run_len = end - i
+        if run_len == 1u64 {
+            out.push(metas[i].key.clone())
+        } else if run_len == 2u64 || run_len == 3u64 {
+            out.push(metas[i + 1u64].key.clone())
+        } else {
+            let j: u64 = i
+            while j < end {
+                out.push(metas[j].key.clone())
+                j += 1u64
+            }
+        }
+        i = end
+    }
+    out
+}
+
+fn select_gpu_metric_keys(metas: Vec<SensorMeta>) -> Vec<str> {
+    let die_metas: Vec<SensorMeta> = []
+    for m in metas.view_of() {
+        if !(m.group is .Gpu) { continue }
+        if is_summary_or_virtual_label(m.label.clone()) { continue }
+        let skip: bool = false
+        match m.label {
+            .Some(l) => {
+                let low = std.text.lower(l)
+                if low.contains("fabric") || low.contains("delivery") { skip = true }
+            }
+            .None => {}
+        }
+        if !skip { die_metas.push(SensorMeta { key: m.key.clone(), label: m.label.clone(), group: m.group, core_slot: m.core_slot }) }
+    }
+    let selected = dedup_pairs(die_metas)
+    if !selected.is_empty() { return selected }
+    let out: Vec<str> = []
+    for m in metas.view_of() {
+        if m.group is .Gpu { out.push(m.key.clone()) }
+    }
+    out
+}
+
+fn select_cpu_fallback_keys(metas: Vec<SensorMeta>) -> Vec<str> {
+    let probes: Vec<SensorMeta> = []
+    for m in metas.view_of() {
+        if !(m.group is .Cpu) { continue }
+        if is_summary_or_virtual_label(m.label.clone()) { continue }
+        if m.key == "TCMb" || m.key == "TCMz" || m.key == "TCDX" { continue }
+        probes.push(SensorMeta { key: m.key.clone(), label: m.label.clone(), group: m.group, core_slot: m.core_slot })
+    }
+    dedup_pairs(probes)
+}
+
+/// Builds the catalog once from the keys the SMC exposes and the machine's core map.
+pub fn build_catalog(keys: Vec<str>, core_map: CoreMap, brand: str, tiers: Vec<(str, u64)>) -> SensorCatalog {
+    let platforms = platform_candidates(brand, tiers)
+    let family = core_map.family
+    let gpu = gpu_keys(keys.clone(), family)
+    let gpu_set = gpu.clone()
+    let metas: Vec<SensorMeta> = []
+    for key in keys.view_of() {
+        let label = describe(key, platforms.clone())
+        if is_non_temp_sensor(key, label.clone()) { continue }
+        let core_slot: Option<u64> = .None
+        let si: u64 = 0u64
+        while si < core_map.slots.len() {
+            for k in core_map.slots[si].keys.view_of() {
+                if k == key { core_slot = .Some(si) }
+            }
+            si += 1u64
+        }
+        let group = classify_sensor(key, label.clone(), gpu_set.clone(), core_slot is .Some(_))
+        metas.push(SensorMeta { key: key.clone(), label, group, core_slot })
+    }
+    metas.sort_by(|a: SensorMeta, b: SensorMeta| -> std.Ordering {
+        let ra = a.group.rank()
+        let rb = b.group.rank()
+        if ra < rb { return std.Ordering.Less }
+        if ra > rb { return std.Ordering.Greater }
+        a.key.cmp(b.key)
+    })
+    let gpu_metric_keys = select_gpu_metric_keys(metas.clone())
+    let cpu_fallback_keys = select_cpu_fallback_keys(metas.clone())
+    SensorCatalog { metas, platforms, gpu_metric_keys, cpu_fallback_keys }
+}
+
+fn temp_of(raw: Vec<SmcValue>, key: str) -> Option<f32> {
+    for v in raw.view_of() {
+        if key_name(v.code) == key { return .Some(v.temp_c) }
+    }
+    .None
+}
+
+fn mean_opt(values: Vec<Option<f32>>) -> Option<f32> {
+    let sum: f32 = 0.0
+    let count: u64 = 0u64
+    for v in values.view_of() {
+        match v {
+            .Some(x) => { sum += x; count += 1u64 }
+            .None => {}
+        }
+    }
+    if count == 0u64 { return .None }
+    .Some(sum / count.to_f32())
+}
+
+fn mean_keys(raw: Vec<SmcValue>, keys: Vec<str>) -> Option<f32> {
+    let vals: Vec<Option<f32>> = []
+    for k in keys.view_of() {
+        vals.push(temp_of(raw.clone(), k))
+    }
+    mean_opt(vals)
+}
+
+pub fn SensorCatalog.evaluate(catalog: SensorCatalog, raw: Vec<SmcValue>, core_map: CoreMap) -> TempReport {
+    let core_temps: Vec<Option<f32>> = []
+    for slot in core_map.slots.view_of() {
+        core_temps.push(mean_keys(raw.clone(), slot.keys.clone()))
+    }
+    let cpu_c = mean_opt(core_temps.clone())
+    if cpu_c is .None {
+        cpu_c = mean_keys(raw.clone(), catalog.cpu_fallback_keys.clone())
+    }
+    if cpu_c is .None {
+        for virtual_key in ["TCMb", "TVD0", "TCMz"] {
+            if cpu_c is .None {
+                cpu_c = temp_of(raw.clone(), virtual_key)
+            }
+        }
+    }
+    if cpu_c is .None {
+        let vals: Vec<Option<f32>> = []
+        for m in catalog.metas.view_of() {
+            if m.group is .Cpu { vals.push(temp_of(raw.clone(), m.key.clone())) }
+        }
+        cpu_c = mean_opt(vals)
+    }
+    let gpu_c = mean_keys(raw.clone(), catalog.gpu_metric_keys.clone())
+    if gpu_c is .None {
+        let vals: Vec<Option<f32>> = []
+        for m in catalog.metas.view_of() {
+            if m.group is .Gpu { vals.push(temp_of(raw.clone(), m.key.clone())) }
+        }
+        gpu_c = mean_opt(vals)
+    }
+    let general_c: Option<f32> = match (cpu_c, gpu_c) {
+        (.Some(a), .Some(b)) => if a >= b { Option<f32>.Some(a) } else { Option<f32>.Some(b) }
+        (a, b) => match a {
+            .Some(x) => Option<f32>.Some(x)
+            .None => b
+        }
+    }
+    let sensors: Vec<SensorReading> = []
+    for m in catalog.metas.view_of() {
+        match temp_of(raw.clone(), m.key.clone()) {
+            .Some(temp) => {
+                let label_text = match m.label {
+                    .Some(l) => l.clone()
+                    .None => m.key.clone()
+                }
+                let core_label: Option<str> = match m.core_slot {
+                    .Some(idx) => .Some(core_map.slots[idx].label())
+                    .None => .None
+                }
+                sensors.push(SensorReading {
+                    code: 0u32,
+                    key: m.key.clone(),
+                    label_text,
+                    temp_c: temp,
+                    group: m.group,
+                    core_label,
+                })
+            }
+            .None => {}
+        }
+    }
+    let groups: Vec<GroupTemp> = []
+    for group in SENSOR_GROUPS {
+        let sum: f32 = 0.0
+        let count: u64 = 0u64
+        let max: Option<f32> = .None
+        let hottest: Option<str> = .None
+        for r in sensors.view_of() {
+            if r.group == group {
+                sum += r.temp_c
+                count += 1u64
+                match max {
+                    .Some(m) => if r.temp_c > m {
+                        max = Option<f32>.Some(r.temp_c)
+                        hottest = Option<str>.Some(r.key.clone())
+                    }
+                    .None => {
+                        max = Option<f32>.Some(r.temp_c)
+                        hottest = Option<str>.Some(r.key.clone())
+                    }
+                }
+            }
+        }
+        groups.push(GroupTemp {
+            group,
+            avg_c: if count > 0u64 { Option<f32>.Some(sum / count.to_f32()) } else { Option<f32>.None },
+            max_c: max,
+            hottest_key: hottest,
+            count,
+        })
+    }
+    TempReport { general_c, cpu_c, gpu_c, core_temps, groups, sensors }
+}

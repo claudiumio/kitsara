@@ -1,0 +1,27 @@
+namespace kitsara
+
+test "status bands follow the platform thresholds" {
+    assert ThermalStatus.from_temp(79.9) is .Normal
+    assert ThermalStatus.from_temp(80.0) is .Atencao
+    assert ThermalStatus.from_temp(90.0) is .Quente
+    assert ThermalStatus.from_temp(100.0) is .Critico
+}
+
+test "classify rises at once and needs hysteresis to fall" {
+    assert ThermalStatus.classify(.Normal, .Some(80.0), .Nominal) is .Atencao
+    assert ThermalStatus.classify(.Atencao, .Some(78.4), .Nominal) is .Normal
+    assert ThermalStatus.classify(.Atencao, .Some(78.6), .Nominal) is .Atencao
+    assert ThermalStatus.classify(.Quente, .Some(89.0), .Nominal) is .Quente
+    assert ThermalStatus.classify(.Quente, .Some(88.4), .Nominal) is .Atencao
+    assert ThermalStatus.classify(.Normal, .Some(79.9), .Nominal) is .Normal
+    assert ThermalStatus.classify(.Normal, .Some(80.0), .Nominal) is .Atencao
+    assert ThermalStatus.classify(.Normal, .Some(90.0), .Nominal) is .Quente
+    assert ThermalStatus.classify(.Normal, .Some(100.0), .Nominal) is .Critico
+    assert ThermalStatus.classify(.Normal, .None, .Nominal) is .Normal
+}
+
+test "thermal pressure escalates only above the floor" {
+    assert ThermalStatus.classify(.Normal, .Some(70.0), .Heavy) is .Quente
+    assert ThermalStatus.classify(.Normal, .Some(69.9), .Heavy) is .Normal
+    assert ThermalStatus.classify(.Normal, .Some(80.0), .Trapping) is .Critico
+}

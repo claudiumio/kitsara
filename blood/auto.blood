@@ -1,0 +1,56 @@
+namespace kitsara
+
+/// Weekly automatic cleanup of safe items: runs at most once every 7 days when the
+/// preference is on. Never touches review items, never uses AI.
+pub const WEEK_SECS: u64 = 604800u64
+pub const AUTO_TICK_MS: u64 = 1800000u64
+
+pub fn auto_cleanup_due(settings: Settings, now: u64) -> bool {
+    if !settings.automatic_cleanup { return false }
+    match settings.last_automatic_run {
+        .Some(last) => if now < last { false } else { now - last >= WEEK_SECS }
+        .None => true
+    }
+}
+
+pub fn notify_user(title: str, body: str) needs { Platform } {
+    if body == "" { return }
+    let _ = Platform.ks_notify(std.bytes.of_str(title), std.bytes.of_str(body))
+}
+
+pub struct AutoCleanupResult {
+    pub settings: Settings
+    pub moved: u64,
+    pub moved_bytes: u64,
+    pub message: str,
+}
+
+pub fn auto_cleanup_summary(moved: u64, moved_bytes: u64) -> str {
+    if moved == 0u64 { return "".clone() }
+    let noun = if moved == 1u64 { "item" } else { "items" }
+    "Moved ${moved} ${noun} (${fmt_bytes(moved_bytes)}) to Trash. Empty the Trash to free space."
+}
+
+/// Joins the automatic cleanup summary with any warnings from the run, including an
+/// audit write failure even if the cleanup layer did not add a matching warning.
+pub fn auto_cleanup_notice(message: str, warnings: Vec<str>, moved: u64, audit_failed: bool) -> str {
+    let out = message.clone()
+    for warning in warnings.view_of() {
+        if moved > 0u64 && warning == "Moved items stay in the Trash until you empty it." { continue }
+        if warning == out { continue }
+        if out != "" { out.push(" ") }
+        out.push(warning.clone())
+    }
+    if audit_failed && !out.contains("Audit log write failed.") {
+        if out != "" { out.push(" ") }
+        out.push("Audit log write failed.".clone())
+    }
+    out
+}
+
+/// Suppresses the weekly no-op notice when the automatic cleanup found nothing to move.
+pub fn auto_cleanup_should_notify(notice: str, moved: u64, audit_failed: bool) -> bool {
+    if notice == "" { return false }
+    if moved == 0u64 && !audit_failed && notice == "No eligible items selected." { return false }
+    true
+}

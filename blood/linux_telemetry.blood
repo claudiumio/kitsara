@@ -1,0 +1,1156 @@
+namespace kitsara
+
+/// Linux telemetry: hwmon temperatures/fans/power, thermal zones, RAPL energy counters,
+/// battery, memory pressure and CPU/procfs counters, all read once per second without root.
+const LINUX_HWMON_ROOT: str = "/sys/class/hwmon"
+const LINUX_DRM_ROOT: str = "/sys/class/drm"
+const LINUX_THERMAL_ROOT: str = "/sys/class/thermal"
+const LINUX_POWERCAP_ROOT: str = "/sys/class/powercap"
+const LINUX_CPU_ROOT: str = "/sys/devices/system/cpu"
+const LINUX_MAX_PACKAGE_W: f64 = 500.0
+const LINUX_RESCAN_TICKS: u64 = 60u64
+const LINUX_DESPIKE_GAP_MS: u64 = 3000u64
+const LINUX_MAX_TICK_JUMP_C: f32 = 35.0
+
+@derive(Copy, Eq) pub enum LinuxCpuSite { None, Core(u64), Package }
+
+pub struct LinuxTempChannel {
+    pub key: str,
+    pub chip: str,
+    pub device: str,
+    pub group: SensorGroup,
+    pub label: Option<str>,
+    pub input: str,
+    pub site: LinuxCpuSite,
+}
+
+pub struct LinuxFanChannel {
+    pub name: str,
+    pub input: str,
+}
+
+pub struct LinuxPowerChannel {
+    pub chip: str,
+    pub input: str,
+}
+
+pub struct LinuxSensors {
+    pub temps: Vec<LinuxTempChannel>,
+    pub fans: Vec<LinuxFanChannel>,
+    pub powers: Vec<LinuxPowerChannel>,
+    pub gpu_busy: Option<str>,
+    pub gpu_freq: Option<str>,
+}
+
+pub struct LinuxZone {
+    pub kind: str,
+    pub temp_c: Option<f32>,
+    pub passive_c: Option<f32>,
+    pub critical_c: Option<f32>,
+}
+
+pub struct LinuxRaplPackage {
+    pub energy_path: str,
+    pub max_uj: u64,
+    pub has_last: bool,
+    pub last_energy: u64,
+    pub last_ms: u64,
+}
+
+pub struct LinuxSpikeFilter {
+    pub confirmed: Vec<(str, f32)>,
+    pub pending: Vec<(str, f32)>,
+}
+
+pub struct LinuxSampler {
+    pub sensors: LinuxSensors,
+    pub rapl: Vec<LinuxRaplPackage>,
+    pub chip: ChipInfo,
+    pub logical_cpus: u64,
+    pub physical_cpus: u64,
+    pub threads_per_core: u64,
+    pub warnings: Vec<str>,
+    pub last_status: ThermalStatus,
+    pub seq: u64,
+    pub spike: LinuxSpikeFilter,
+    pub last_sample_ms: u64,
+}
+
+fn linux_read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return Option<str>.None,
+        std.Malformed { .. } => return Option<str>.None,
+    }
+    Option<str>.Some(text.trim().clone())
+}
+
+fn linux_read_u64(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let text = match linux_read_text(path) {
+        .Some(t) => t
+        .None => return Option<u64>.None
+    }
+    let value = std.num.parse_u64(text) catch {
+        std.Malformed { .. } => return Option<u64>.None,
+        std.Overflow { .. } => return Option<u64>.None,
+    }
+    Option<u64>.Some(value)
+}
+
+fn linux_exists(path: str) -> bool needs { std.sys.Fs } {
+    let found = try {
+        let _ = std.sys.Fs.stat(path)?;
+        true
+    } catch { std.sys.IoError { .. } => false }
+    found
+}
+
+fn linux_list(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => return [] }
+    entries
+}
+
+fn linux_sorted_names(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for e in linux_list(path.clone()).view_of() {
+        if e.name == "." || e.name == ".." { continue }
+        names.push(e.name.clone())
+    }
+    names.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+    names
+}
+
+fn linux_value_after_colon(line: str) -> Option<str> {
+    let parts = std.text.split(line, ":")
+    if parts.len() < 2u64 { return Option<str>.None }
+    let value = parts[1u64].trim()
+    if value == "" { return Option<str>.None }
+    Option<str>.Some(value.clone())
+}
+
+fn linux_cpuinfo_field(prefix: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/cpuinfo".clone()) catch {
+        std.sys.IoError { .. } => return Option<str>.None,
+        std.Malformed { .. } => return Option<str>.None,
+    }
+    for line in std.text.split(text.clone(), "\n").view_of() {
+        if line.starts_with(prefix.clone()) {
+            match linux_value_after_colon(line.clone()) {
+                .Some(value) => return Option<str>.Some(value)
+                .None => {}
+            }
+        }
+    }
+    Option<str>.None
+}
+
+fn linux_read_value_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    match linux_read_text(path) {
+        .Some(t) => if t == "" { Option<str>.None } else { Option<str>.Some(t) }
+        .None => Option<str>.None
+    }
+}
+
+fn linux_parse_u64_value(value: str) -> Option<u64> {
+    let parsed = std.num.parse_u64(value) catch {
+        std.Malformed { .. } => return Option<u64>.None,
+        std.Overflow { .. } => return Option<u64>.None,
+    }
+    Option<u64>.Some(parsed)
+}
+
+fn linux_threads_per_core() -> u64 needs { std.sys.Fs } {
+    let siblings = match linux_cpuinfo_field("siblings".clone()) {
+        .Some(v) => match linux_parse_u64_value(v) { .Some(n) => n, .None => 0u64 }
+        .None => 0u64
+    }
+    let cores = match linux_cpuinfo_field("cpu cores".clone()) {
+        .Some(v) => match linux_parse_u64_value(v) { .Some(n) => n, .None => 0u64 }
+        .None => 0u64
+    }
+    if siblings > 0u64 && cores > 0u64 {
+        let ratio = siblings / cores
+        if ratio > 1u64 { return ratio }
+    }
+    1u64
+}
+
+pub fn linux_chip_group(chip: str) -> SensorGroup {
+    let name = std.text.lower(chip)
+    let cpu_names: [str; 7] = [
+        "coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal", "soc_max", "cpu-thermal",
+    ]
+    for c in cpu_names {
+        if name == c || name.starts_with(c.clone()) { return .Cpu }
+    }
+    let gpu_names: [str; 7] = ["amdgpu", "radeon", "nouveau", "i915", "xe", "nvidia", "gpu_thermal"]
+    for c in gpu_names {
+        if name == c || name.starts_with(c.clone()) { return .Gpu }
+    }
+    let ssd_names: [str; 3] = ["nvme", "drivetemp", "sd_thermal"]
+    for c in ssd_names {
+        if name.starts_with(c.clone()) { return .Ssd }
+    }
+    let board_names: [str; 13] = [
+        "acpitz", "thinkpad", "asus", "dell_smm", "nct6775", "nct6683", "it87", "pch_",
+        "iwlwifi", "mt79", "amdgpu_hwmon", "spd5118", "jc42",
+    ]
+    for c in board_names {
+        if name.starts_with(c.clone()) { return .Board }
+    }
+    .Other
+}
+
+fn linux_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+pub fn linux_cpu_site(label: Option<str>) -> LinuxCpuSite {
+    let trimmed = match label {
+        .Some(l) => l.trim().clone()
+        .None => return .None
+    }
+    let lower = std.text.lower(trimmed.clone())
+    if lower.starts_with("core") || lower.starts_with("cpu") {
+        let end = trimmed.len()
+        let mut_i = end
+        while mut_i > 0u64 && !linux_digit(trimmed.byte(mut_i - 1u64)) {
+            mut_i -= 1u64
+        }
+        let start = mut_i
+        while mut_i > 0u64 && linux_digit(trimmed.byte(mut_i - 1u64)) {
+            mut_i -= 1u64
+        }
+        if mut_i == start { return .None }
+        match linux_parse_u64_value(trimmed[mut_i..start]) {
+            .Some(index) => return LinuxCpuSite.Core(index)
+            .None => return .None
+        }
+    }
+    if lower.starts_with("package") || lower.starts_with("tctl") || lower.starts_with("tdie")
+        || lower.starts_with("tccd")
+    {
+        return .Package
+    }
+    .None
+}
+
+fn linux_drm_gpu_busy(drm_root: str) -> Option<str> needs { std.sys.Fs } {
+    let names = linux_sorted_names(drm_root.clone())
+    for name in names.view_of() {
+        if !name.starts_with("card") || name.contains("-") { continue }
+        let candidate = join_path(join_path(drm_root.clone(), name.clone()), "device/gpu_busy_percent".clone())
+        if linux_exists(candidate.clone()) { return Option<str>.Some(candidate) }
+    }
+    Option<str>.None
+}
+
+pub fn linux_scan_sensors_from(hwmon_root: str, drm_root: str) -> LinuxSensors needs { std.sys.Fs } {
+    let temps: Vec<LinuxTempChannel> = []
+    let fans: Vec<LinuxFanChannel> = []
+    let powers: Vec<LinuxPowerChannel> = []
+    let gpu_freq: Option<str> = Option<str>.None
+    for device in linux_sorted_names(hwmon_root.clone()).view_of() {
+        let dir = join_path(hwmon_root.clone(), device.clone())
+        let chip = match linux_read_value_file(join_path(dir.clone(), "name".clone())) {
+            .Some(name) => name
+            .None => device.clone()
+        }
+        let group = linux_chip_group(chip.clone())
+        let files = linux_sorted_names(dir.clone())
+        for file in files.view_of() {
+            if file.ends_with("_input") {
+                let stem = file[0u64..file.len() - 6u64].clone()
+                let input = join_path(dir.clone(), file.clone())
+                if stem.starts_with("temp") {
+                    let label = linux_read_value_file(join_path(dir.clone(), "${stem}_label".clone()))
+                    let site: LinuxCpuSite = if group is .Cpu {
+                        linux_cpu_site(label.clone())
+                    } else {
+                        LinuxCpuSite.None
+                    }
+                    temps.push(LinuxTempChannel {
+                        key: "hwmon:${chip}#${device}:${stem}",
+                        chip: chip.clone(),
+                        device: device.clone(),
+                        group,
+                        label,
+                        input,
+                        site,
+                    })
+                } else if stem.starts_with("fan") {
+                    let label = linux_read_value_file(join_path(dir.clone(), "${stem}_label".clone()))
+                    let fallback = "${chip}:${stem}"
+                    let display = match label {
+                        .Some(l) => l
+                        .None => fallback
+                    }
+                    fans.push(LinuxFanChannel { name: display, input })
+                }
+            } else if file.ends_with("_average") {
+                let stem = file[0u64..file.len() - 8u64].clone()
+                if stem.starts_with("power") {
+                    powers.push(LinuxPowerChannel { chip: chip.clone(), input: join_path(dir.clone(), file.clone()) })
+                }
+            }
+        }
+        if group is .Gpu && gpu_freq is .None {
+            let freq_path = join_path(dir.clone(), "freq1_input".clone())
+            if linux_exists(freq_path.clone()) {
+                gpu_freq = Option<str>.Some(freq_path)
+            }
+        }
+    }
+    let gpu_busy = linux_drm_gpu_busy(drm_root)
+    LinuxSensors { temps, fans, powers, gpu_busy, gpu_freq }
+}
+
+fn linux_read_milli_c(path: str) -> Option<f32> needs { std.sys.Fs } {
+    match linux_read_u64(path) {
+        .Some(v) => Option<f32>.Some(v.to_f32() / 1000.0)
+        .None => Option<f32>.None
+    }
+}
+
+fn linux_read_temp(path: str) -> Option<f32> needs { std.sys.Fs } {
+    match linux_read_u64(path) {
+        .Some(v) => if v > 0u64 { Option<f32>.Some(v.to_f32() / 1000.0) } else { Option<f32>.None }
+        .None => Option<f32>.None
+    }
+}
+
+pub fn linux_read_thermal_from(root: str) -> Vec<LinuxZone> needs { std.sys.Fs } {
+    let zones: Vec<LinuxZone> = []
+    for name in linux_sorted_names(root.clone()).view_of() {
+        if !name.starts_with("thermal_zone") { continue }
+        let dir = join_path(root.clone(), name.clone())
+        let kind = match linux_read_value_file(join_path(dir.clone(), "type".clone())) {
+            .Some(t) => t
+            .None => "".clone()
+        }
+        let temp_c = linux_read_temp(join_path(dir.clone(), "temp".clone()))
+        let passive_c: Option<f32> = Option<f32>.None
+        let critical_c: Option<f32> = Option<f32>.None
+        let ti: u64 = 0u64
+        while ti < 8u64 {
+            let trip_type = linux_read_value_file(join_path(dir.clone(), "trip_point_${ti}_type".clone()))
+            match trip_type {
+                .Some(k) => {
+                    let trip_temp = linux_read_temp(join_path(dir.clone(), "trip_point_${ti}_temp".clone()))
+                    match trip_temp {
+                        .Some(t) => {
+                            if k == "passive" {
+                                match passive_c {
+                                    .None => passive_c = Option<f32>.Some(t)
+                                    .Some(c) => if t < c { passive_c = Option<f32>.Some(t) }
+                                }
+                            } else if k == "critical" {
+                                match critical_c {
+                                    .None => critical_c = Option<f32>.Some(t)
+                                    .Some(c) => if t < c { critical_c = Option<f32>.Some(t) }
+                                }
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+            ti += 1u64
+        }
+        zones.push(LinuxZone { kind, temp_c, passive_c, critical_c })
+    }
+    zones
+}
+
+fn linux_cpu_zone_c(zones: Vec<LinuxZone>) -> Option<f32> {
+    let kinds: [str; 5] = ["x86_pkg_temp", "cpu-thermal", "cpu_thermal", "soc_thermal", "soc-thermal"]
+    let best: Option<f32> = Option<f32>.None
+    for z in zones.view_of() {
+        let match_kind = false
+        for k in kinds {
+            if z.kind == k { match_kind = true }
+        }
+        if !match_kind { continue }
+        match z.temp_c {
+            .Some(t) => match best {
+                .None => best = Option<f32>.Some(t)
+                .Some(b) => if t > b { best = Option<f32>.Some(t) }
+            }
+            .None => {}
+        }
+    }
+    best
+}
+
+pub fn linux_pressure_for(temp: f32, zone: LinuxZone, any_trip: bool) -> ThermalPressure {
+    let critical_tripped = match zone.critical_c {
+        .Some(c) => temp >= c - 3.0
+        .None => false
+    }
+    if critical_tripped { return .Trapping }
+    match zone.passive_c {
+        .Some(p) => {
+            if temp >= p { return .Heavy }
+            if temp >= p - 5.0 { return .Moderate }
+        }
+        .None => {}
+    }
+    if any_trip { .Nominal } else { .Unknown }
+}
+
+fn linux_pressure_rank(pressure: ThermalPressure) -> i32 {
+    match pressure {
+        .Unknown => 0i32,
+        .Nominal => 1i32,
+        .Moderate => 2i32,
+        .Heavy => 3i32,
+        .Trapping => 4i32,
+        .Sleeping => 5i32,
+    }
+}
+
+fn linux_thermal_summary(zones: Vec<LinuxZone>) -> (Option<f32>, ThermalPressure) {
+    let any_trip = false
+    for z in zones.view_of() {
+        if z.passive_c is .Some(_) || z.critical_c is .Some(_) { any_trip = true }
+    }
+    let hottest_temp: Option<f32> = Option<f32>.None
+    let best_pressure = ThermalPressure.Unknown
+    let has_pressure = false
+    for z in zones.view_of() {
+        match z.temp_c {
+            .Some(t) => {
+                match hottest_temp {
+                    .Some(h) => if t > h { hottest_temp = Option<f32>.Some(t) }
+                    .None => hottest_temp = Option<f32>.Some(t)
+                }
+                let level = linux_pressure_for(t, z.clone(), any_trip)
+                if !has_pressure || linux_pressure_rank(level) > linux_pressure_rank(best_pressure) {
+                    best_pressure = level
+                    has_pressure = true
+                }
+            }
+            .None => {}
+        }
+    }
+    match hottest_temp {
+        .Some(temp) => (Option<f32>.Some(temp), best_pressure)
+        .None => (Option<f32>.None, ThermalPressure.Unknown)
+    }
+}
+
+priv fn linux_read_thermal(root: str) -> (Option<f32>, ThermalPressure) needs { std.sys.Fs } {
+    linux_thermal_summary(linux_read_thermal_from(root))
+}
+
+pub fn linux_detect_rapl_from(root: str) -> Vec<LinuxRaplPackage> needs { std.sys.Fs } {
+    let out: Vec<LinuxRaplPackage> = []
+    for name in linux_sorted_names(root.clone()).view_of() {
+        if !name.starts_with("intel-rapl:") { continue }
+        if name.len <= 11u64 { continue }
+        let rest = name[11u64..].clone()
+        if rest.contains(":") { continue }
+        let energy = join_path(join_path(root.clone(), name.clone()), "energy_uj".clone())
+        if !linux_exists(energy.clone()) { continue }
+        let max_uj = match linux_read_u64(join_path(join_path(root.clone(), name.clone()), "max_energy_range_uj".clone())) {
+            .Some(v) => v
+            .None => 0u64
+        }
+        out.push(LinuxRaplPackage {
+            energy_path: energy,
+            max_uj,
+            has_last: false,
+            last_energy: 0u64,
+            last_ms: 0u64,
+        })
+    }
+    out
+}
+
+pub fn linux_rapl_warning(packages: Vec<LinuxRaplPackage>) -> Option<str> needs { std.sys.Fs } {
+    if packages.is_empty() {
+        return Option<str>.Some("CPU power unavailable: this kernel publishes no RAPL package energy counter under /sys/class/powercap.".clone())
+    }
+    for p in packages.view_of() {
+        if linux_read_u64(p.energy_path.clone()) is .None {
+            return Option<str>.Some("CPU power needs root: ${p.energy_path} is not readable.".clone())
+        }
+    }
+    Option<str>.None
+}
+
+pub fn linux_watts_from(previous: u64, current: u64, max_uj: u64, secs: f32) -> Option<f32> {
+    if secs <= 0.0 || !std.f32.is_finite(secs) { return Option<f32>.None }
+    let secs64 = secs.to_f64()
+    let delta: u64 = if current >= previous {
+        current - previous
+    } else if max_uj == 0u64 || max_uj.to_f64() < LINUX_MAX_PACKAGE_W * secs64 * 1000000.0 {
+        return Option<f32>.None
+    } else {
+        current + max_uj - previous
+    }
+    let watts = delta.to_f64() / secs64 / 1000000.0
+    if watts <= LINUX_MAX_PACKAGE_W { Option<f32>.Some(watts.to_f32()) } else { Option<f32>.None }
+}
+
+pub fn linux_rapl_step(packages: Vec<LinuxRaplPackage>, now_ms: u64) -> (Option<f32>, Vec<LinuxRaplPackage>) needs { std.sys.Fs } {
+    let next: Vec<LinuxRaplPackage> = []
+    if packages.is_empty() { return (Option<f32>.None, next) }
+    let sum: f32 = 0.0
+    let complete = true
+    for p in packages.view_of() {
+        let current = match linux_read_u64(p.energy_path.clone()) {
+            .Some(v) => v
+            .None => return (Option<f32>.None, packages.clone())
+        }
+        let watts: Option<f32> = Option<f32>.None
+        if p.has_last && p.last_ms > 0u64 && now_ms > p.last_ms {
+            let secs = (now_ms - p.last_ms).to_f32() / 1000.0
+            watts = linux_watts_from(p.last_energy, current, p.max_uj, secs)
+        }
+        match watts {
+            .Some(w) => sum += w
+            .None => complete = false
+        }
+        next.push(LinuxRaplPackage {
+            energy_path: p.energy_path.clone(),
+            max_uj: p.max_uj,
+            has_last: true,
+            last_energy: current,
+            last_ms: now_ms,
+        })
+    }
+    if complete { (Option<f32>.Some(sum), next) } else { (Option<f32>.None, next) }
+}
+
+fn linux_key_lookup(items: Vec<(str, f32)>, key: str) -> Option<f32> {
+    for pair in items.view_of() {
+        if pair.0 == key { return Option<f32>.Some(pair.1) }
+    }
+    Option<f32>.None
+}
+
+fn linux_key_set(items: Vec<(str, f32)>, key: str, value: f32) -> Vec<(str, f32)> {
+    let out: Vec<(str, f32)> = []
+    let found = false
+    for pair in items.view_of() {
+        if pair.0 == key {
+            out.push((key.clone(), value))
+            found = true
+        } else {
+            out.push((pair.0.clone(), pair.1))
+        }
+    }
+    if !found { out.push((key.clone(), value)) }
+    out
+}
+
+fn linux_key_remove(items: Vec<(str, f32)>, key: str) -> Vec<(str, f32)> {
+    let out: Vec<(str, f32)> = []
+    for pair in items.view_of() {
+        if pair.0 != key { out.push((pair.0.clone(), pair.1)) }
+    }
+    out
+}
+
+fn linux_key_retain_present(items: Vec<(str, f32)>, raw: Vec<(str, f32)>) -> Vec<(str, f32)> {
+    let out: Vec<(str, f32)> = []
+    for pair in items.view_of() {
+        let present = false
+        for v in raw.view_of() {
+            if v.0 == pair.0 { present = true }
+        }
+        if present { out.push((pair.0.clone(), pair.1)) }
+    }
+    out
+}
+
+fn linux_spike_new() -> LinuxSpikeFilter {
+    LinuxSpikeFilter { confirmed: [], pending: [] }
+}
+
+fn linux_spike_apply(move f: LinuxSpikeFilter, raw: Vec<(str, f32)>, elapsed_ms: u64) -> (Vec<(str, f32)>, LinuxSpikeFilter) {
+    if elapsed_ms > LINUX_DESPIKE_GAP_MS {
+        f = linux_spike_new()
+    }
+    f.confirmed = linux_key_retain_present(f.confirmed.clone(), raw.clone())
+    f.pending = linux_key_retain_present(f.pending.clone(), raw.clone())
+    let out: Vec<(str, f32)> = []
+    for pair in raw.view_of() {
+        let key = pair.0.clone()
+        let value = pair.1
+        if !std.f32.is_finite(value) { continue }
+        match linux_key_lookup(f.confirmed.clone(), key.clone()) {
+            .None => {
+                f.confirmed = linux_key_set(f.confirmed.clone(), key.clone(), value)
+                f.pending = linux_key_remove(f.pending.clone(), key.clone())
+                out.push((key, value))
+            }
+            .Some(prev) => {
+                if (value - prev).abs() <= LINUX_MAX_TICK_JUMP_C {
+                    f.confirmed = linux_key_set(f.confirmed.clone(), key.clone(), value)
+                    f.pending = linux_key_remove(f.pending.clone(), key.clone())
+                    out.push((key, value))
+                } else {
+                    match linux_key_lookup(f.pending.clone(), key.clone()) {
+                        .Some(staged) => {
+                            if (value - staged).abs() <= LINUX_MAX_TICK_JUMP_C {
+                                f.confirmed = linux_key_set(f.confirmed.clone(), key.clone(), value)
+                                f.pending = linux_key_remove(f.pending.clone(), key.clone())
+                                out.push((key, value))
+                            } else {
+                                f.pending = linux_key_set(f.pending.clone(), key.clone(), value)
+                                out.push((key, prev))
+                            }
+                        }
+                        .None => {
+                            f.pending = linux_key_set(f.pending.clone(), key.clone(), value)
+                            out.push((key, prev))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (out, f)
+}
+
+fn linux_find_channel(temps: Vec<LinuxTempChannel>, key: str) -> Option<LinuxTempChannel> {
+    for channel in temps.view_of() {
+        if channel.key == key { return Option<LinuxTempChannel>.Some(channel.clone()) }
+    }
+    Option<LinuxTempChannel>.None
+}
+
+fn linux_has_other_device(temps: Vec<LinuxTempChannel>, chip: str, device: str) -> bool {
+    for t in temps.view_of() {
+        if t.chip == chip && t.device != device { return true }
+    }
+    false
+}
+
+fn linux_display_label(channel: LinuxTempChannel, temps: Vec<LinuxTempChannel>) -> str {
+    let base = match channel.label.clone() {
+        .Some(l) => if l != "" { "${channel.chip} ${l}" } else { channel.chip.clone() }
+        .None => channel.chip.clone()
+    }
+    if linux_has_other_device(temps, channel.chip.clone(), channel.device.clone()) {
+        "${base} (${channel.device})"
+    } else {
+        base
+    }
+}
+
+fn linux_core_label(site: LinuxCpuSite) -> Option<str> {
+    match site {
+        .Core(index) => Option<str>.Some("Core ${index}")
+        _ => Option<str>.None
+    }
+}
+
+fn linux_cpu_hwmon_c(sensors: LinuxSensors, temps: Vec<(str, f32)>) -> Option<f32> {
+    let sum: f32 = 0.0
+    let core_count: u64 = 0u64
+    let package_max: Option<f32> = Option<f32>.None
+    for ch in sensors.temps.view_of() {
+        let value = match linux_key_lookup(temps.clone(), ch.key.clone()) {
+            .Some(v) => v
+            .None => continue
+        }
+        match ch.site {
+            .Core(_) => {
+                sum += value
+                core_count += 1u64
+            }
+            .Package => match package_max {
+                .Some(m) => if value > m { package_max = Option<f32>.Some(value) }
+                .None => package_max = Option<f32>.Some(value)
+            }
+            .None => {}
+        }
+    }
+    if core_count > 0u64 { return Option<f32>.Some(sum / core_count.to_f32()) }
+    package_max
+}
+
+fn linux_gpu_usage_from(path: Option<str>) -> Option<f32> needs { std.sys.Fs } {
+    match path {
+        .Some(p) => match linux_read_u64(p) {
+            .Some(v) => {
+                let pct = if v > 100u64 { 100u64 } else { v }
+                Option<f32>.Some(pct.to_f32())
+            }
+            .None => Option<f32>.None
+        }
+        .None => Option<f32>.None
+    }
+}
+
+fn linux_cpu_topology_pairs(root: str, logical_cpus: u64) -> Option<Vec<(u64, u64)>> needs { std.sys.Fs } {
+    let pairs: Vec<(u64, u64)> = []
+    let ci: u64 = 0u64
+    while ci < logical_cpus {
+        let base = join_path(join_path(root.clone(), "cpu${ci}"), "topology".clone())
+        let package_id = match linux_read_u64(join_path(base.clone(), "physical_package_id".clone())) {
+            .Some(v) => v
+            .None => return Option<Vec<(u64, u64)>>.None
+        }
+        let core_id = match linux_read_u64(join_path(base, "core_id".clone())) {
+            .Some(v) => v
+            .None => return Option<Vec<(u64, u64)>>.None
+        }
+        pairs.push((package_id, core_id))
+        ci += 1u64
+    }
+    Option<Vec<(u64, u64)>>.Some(pairs)
+}
+
+fn linux_cpu_core_slots(root: str, logical_cpus: u64, threads_per_core: u64) -> Vec<u64> needs { std.sys.Fs } {
+    let tpc = if threads_per_core == 0u64 { 1u64 } else { threads_per_core }
+    let pairs = match linux_cpu_topology_pairs(root, logical_cpus) {
+        .Some(p) => p
+        .None => {
+            let fallback: Vec<u64> = []
+            let ci: u64 = 0u64
+            while ci < logical_cpus {
+                fallback.push(ci / tpc)
+                ci += 1u64
+            }
+            return fallback
+        }
+    }
+    let packages: Vec<u64> = []
+    for pair in pairs.view_of() {
+        let seen = false
+        for pkg in packages.view_of() {
+            if pkg == pair.0 { seen = true }
+        }
+        if !seen { packages.push(pair.0) }
+    }
+    packages.sort_by(|a: u64, b: u64| -> std.Ordering {
+        if a < b { return std.Ordering.Less }
+        if a > b { return std.Ordering.Greater }
+        std.Ordering.Equal
+    })
+    let offsets: Vec<(u64, u64)> = []
+    let next_offset: u64 = 0u64
+    for pkg in packages.view_of() {
+        offsets.push((pkg, next_offset))
+        let max_core: u64 = 0u64
+        let has_core = false
+        for pair in pairs.view_of() {
+            if pair.0 == pkg {
+                has_core = true
+                if pair.1 > max_core { max_core = pair.1 }
+            }
+        }
+        if has_core { next_offset += max_core + 1u64 }
+    }
+    let slots: Vec<u64> = []
+    for pair in pairs.view_of() {
+        let offset: u64 = 0u64
+        for item in offsets.view_of() {
+            if item.0 == pair.0 { offset = item.1 }
+        }
+        slots.push(offset + pair.1)
+    }
+    slots
+}
+
+fn linux_core_list(sensors: LinuxSensors, physical_cpus: u64, threads_per_core: u64, temps: Vec<(str, f32)>, cpu_usage: Vec<f32>, cpu_freq: Vec<u32>, cpu_slots: Vec<u64>) -> Vec<CoreReading> {
+    let diodes: Vec<(str, u64, str)> = []
+    for ch in sensors.temps.view_of() {
+        match ch.site {
+            .Core(index) => diodes.push((ch.device.clone(), index, ch.key.clone()))
+            _ => {}
+        }
+    }
+    diodes.sort_by(|a: (str, u64, str), b: (str, u64, str)| -> std.Ordering {
+        let dc = a.0.cmp(b.0.clone())
+        if !(dc is std.Ordering.Equal) { return dc }
+        if a.1 < b.1 { return std.Ordering.Less }
+        if a.1 > b.1 { return std.Ordering.Greater }
+        a.2.cmp(b.2.clone())
+    })
+    let offset: u64 = 0u64
+    let highest: u64 = 0u64
+    let prev_device = ""
+    let positions: Vec<(u64, str)> = []
+    for d in diodes.view_of() {
+        if d.0 != prev_device {
+            offset = if prev_device == "" { 0u64 } else { highest + 1u64 }
+            prev_device = d.0.clone()
+        }
+        let slot = offset + d.1
+        if slot > highest { highest = slot }
+        positions.push((slot, d.2.clone()))
+    }
+    let from_diodes = if positions.is_empty() { 0u64 } else { highest + 1u64 }
+    let from_slots: u64 = 0u64
+    for slot in cpu_slots.view_of() {
+        let end = slot + 1u64
+        if end > from_slots { from_slots = end }
+    }
+    let mut_core_count = if from_diodes > physical_cpus { from_diodes } else { physical_cpus }
+    if from_slots > mut_core_count { mut_core_count = from_slots }
+    let core_count = mut_core_count
+    let tpc = if threads_per_core == 0u64 { 1u64 } else { threads_per_core }
+    let out: Vec<CoreReading> = []
+    let index: u64 = 0u64
+    while index < core_count {
+        let keys: Vec<str> = []
+        let temp: Option<f32> = Option<f32>.None
+        for pos in positions.view_of() {
+            if pos.0 == index {
+                keys.push(pos.1.clone())
+                match linux_key_lookup(temps.clone(), pos.1.clone()) {
+                    .Some(v) => temp = Option<f32>.Some(v)
+                    .None => {}
+                }
+            }
+        }
+        let usage_sum: f32 = 0.0
+        let usage_count: u64 = 0u64
+        let freq: u32 = 0u32
+        let ci: u64 = 0u64
+        while ci < cpu_usage.len() {
+            let slot = if ci < cpu_slots.len() { cpu_slots[ci] } else { ci / tpc }
+            if slot == index {
+                usage_sum += cpu_usage[ci]
+                usage_count += 1u64
+                if ci < cpu_freq.len() && cpu_freq[ci] > freq {
+                    freq = cpu_freq[ci]
+                }
+            }
+            ci += 1u64
+        }
+        let usage: Option<f32> = if usage_count > 0u64 { Option<f32>.Some(usage_sum / usage_count.to_f32()) } else { Option<f32>.None }
+        let freq_opt: Option<u32> = if freq > 0u32 { Option<u32>.Some(freq) } else { Option<u32>.None }
+        out.push(CoreReading {
+            kind: CoreKind.Core,
+            label: "Core ${index}",
+            temp_c: temp,
+            usage_pct: usage,
+            freq_mhz: freq_opt,
+            keys,
+        })
+        index += 1u64
+    }
+    out
+}
+
+fn linux_core_gaps(cores: Vec<CoreReading>) -> Vec<CoreGap> {
+    let missing: u64 = 0u64
+    for c in cores.view_of() {
+        if c.temp_c is .None { missing += 1u64 }
+    }
+    if missing == 0u64 { return [] }
+    [CoreGap { kind: CoreKind.Core, cores: cores.len(), mapped: cores.len() - missing }]
+}
+
+fn linux_group_temps(sensors: Vec<SensorReading>) -> Vec<GroupTemp> {
+    let out: Vec<GroupTemp> = []
+    for group in SENSOR_GROUPS {
+        let sum: f32 = 0.0
+        let count: u64 = 0u64
+        let max: Option<f32> = Option<f32>.None
+        let hottest: Option<str> = Option<str>.None
+        for s in sensors.view_of() {
+            if s.group == group {
+                sum += s.temp_c
+                count += 1u64
+                match max {
+                    .Some(m) => if s.temp_c > m {
+                        max = Option<f32>.Some(s.temp_c)
+                        hottest = Option<str>.Some(s.key.clone())
+                    }
+                    .None => {
+                        max = Option<f32>.Some(s.temp_c)
+                        hottest = Option<str>.Some(s.key.clone())
+                    }
+                }
+            }
+        }
+        if count > 0u64 {
+            out.push(GroupTemp {
+                group,
+                avg_c: Option<f32>.Some(sum / count.to_f32()),
+                max_c: max,
+                hottest_key: hottest,
+                count,
+            })
+        }
+    }
+    out
+}
+
+fn linux_max_temp(rows: Vec<SensorReading>, group: SensorGroup) -> Option<f32> {
+    let best: Option<f32> = Option<f32>.None
+    for r in rows.view_of() {
+        if r.group == group {
+            match best {
+                .None => best = Option<f32>.Some(r.temp_c)
+                .Some(v) => if r.temp_c > v { best = Option<f32>.Some(r.temp_c) }
+            }
+        }
+    }
+    best
+}
+
+fn linux_gpu_power_w(sensors: LinuxSensors) -> Option<f32> needs { std.sys.Fs } {
+    for p in sensors.powers.view_of() {
+        let is_gpu = false
+        for t in sensors.temps.view_of() {
+            if t.chip == p.chip && t.group is .Gpu { is_gpu = true }
+        }
+        if is_gpu {
+            match linux_read_u64(p.input.clone()) {
+                .Some(uw) => return Option<f32>.Some(uw.to_f32() / 1000000.0)
+                .None => return Option<f32>.None
+            }
+        }
+    }
+    Option<f32>.None
+}
+
+fn linux_chip_identity() -> ChipInfo needs { std.sys.Fs, Platform } {
+    let brand = match linux_cpuinfo_field("model name".clone()) {
+        .Some(v) => v
+        .None => match linux_cpuinfo_field("Hardware".clone()) {
+            .Some(v) => v
+            .None => match linux_cpuinfo_field("Processor".clone()) {
+                .Some(v) => v
+                .None => "Linux".clone()
+            }
+        }
+    }
+    let model = match linux_read_value_file("/sys/class/dmi/id/product_name".clone()) {
+        .Some(v) => v
+        .None => match linux_read_value_file("/sys/class/dmi/id/board_name".clone()) {
+            .Some(v) => v
+            .None => "Linux".clone()
+        }
+    }
+    let memory_gb = Platform.ks_sys_u64(0) / 1073741824u64
+    ChipInfo { brand, model, memory_gb, cores: 0u64, gpu_cores: 0u64, core_gaps: [] }
+}
+
+pub fn linux_sampler_open() -> Option<LinuxSampler> needs { std.sys.Fs, Platform } {
+    let sensors = linux_scan_sensors_from(LINUX_HWMON_ROOT.clone(), LINUX_DRM_ROOT.clone())
+    let zones = linux_read_thermal_from(LINUX_THERMAL_ROOT.clone())
+    let warnings: Vec<str> = []
+    let any_cpu = false
+    for t in sensors.temps.view_of() {
+        if t.group is .Cpu { any_cpu = true }
+    }
+    if !any_cpu && linux_cpu_zone_c(zones) is .None {
+        warnings.push("No CPU temperature sensor is exposed by this kernel. Load coretemp (Intel) or k10temp (AMD).".clone())
+    }
+    if Platform.ks_mem_pressure_pct() < 0i32 {
+        warnings.push("Memory pressure needs a kernel with PSI support.".clone())
+    }
+    let rapl = linux_detect_rapl_from(LINUX_POWERCAP_ROOT.clone())
+    let mut_logical = Platform.ks_sys_u64(1)
+    if mut_logical == 0u64 { mut_logical = 1u64 }
+    let tpc = linux_threads_per_core()
+    let physical = mut_logical / tpc
+    let physical_cpus = if physical < 1u64 { 1u64 } else { physical }
+    let chip = linux_chip_identity()
+    let _ = Platform.ks_cpu_refresh()
+    let _ = Platform.ks_proc_refresh()
+    .Some(LinuxSampler {
+        sensors,
+        rapl,
+        chip,
+        logical_cpus: mut_logical,
+        physical_cpus,
+        threads_per_core: tpc,
+        warnings,
+        last_status: ThermalStatus.Normal,
+        seq: 0u64,
+        spike: linux_spike_new(),
+        last_sample_ms: 0u64,
+    })
+}
+
+pub fn LinuxSampler.collect(move s: LinuxSampler) -> (Snapshot, LinuxSampler) needs { Platform, std.sys.Fs, std.sys.Clock } {
+    let seq = s.seq + 1u64
+    let now_ns = std.time.wall_ns()
+    let now_ms = if now_ns > 0i64 { (now_ns / 1000000i64).to_u64() } else { 0u64 }
+    let elapsed_ms = if s.last_sample_ms > 0u64 && now_ms > s.last_sample_ms { now_ms - s.last_sample_ms } else { 0u64 }
+    let sensors = if seq % LINUX_RESCAN_TICKS == 0u64 {
+        linux_scan_sensors_from(LINUX_HWMON_ROOT.clone(), LINUX_DRM_ROOT.clone())
+    } else {
+        s.sensors.clone()
+    }
+    let rapl = if seq % LINUX_RESCAN_TICKS == 0u64 && s.rapl.is_empty() {
+        linux_detect_rapl_from(LINUX_POWERCAP_ROOT.clone())
+    } else {
+        s.rapl.clone()
+    }
+    let raw: Vec<(str, f32)> = []
+    for ch in sensors.temps.view_of() {
+        match linux_read_milli_c(ch.input.clone()) {
+            .Some(value) => if is_plausible(value) { raw.push((ch.key.clone(), value)) }
+            .None => {}
+        }
+    }
+    let (filtered, next_spike) = linux_spike_apply(s.spike.clone(), raw, elapsed_ms)
+
+    let rows: Vec<SensorReading> = []
+    for pair in filtered.view_of() {
+        match linux_find_channel(sensors.temps.clone(), pair.0.clone()) {
+            .Some(ch) => {
+                let label_text = linux_display_label(ch.clone(), sensors.temps.clone())
+                rows.push(SensorReading {
+                    code: 0u32,
+                    key: ch.key.clone(),
+                    label_text,
+                    temp_c: pair.1,
+                    group: ch.group,
+                    core_label: linux_core_label(ch.site),
+                })
+            }
+            .None => {}
+        }
+    }
+    let gpu_c = linux_max_temp(rows.clone(), SensorGroup.Gpu)
+    let zones = linux_read_thermal_from(LINUX_THERMAL_ROOT.clone())
+    let (zone_temp, pressure) = linux_thermal_summary(zones.clone())
+    let zone_cpu = linux_cpu_zone_c(zones)
+    let cpu_c = linux_cpu_hwmon_c(sensors.clone(), filtered.clone())
+    if cpu_c is .None { cpu_c = linux_max_temp(rows.clone(), SensorGroup.Cpu) }
+    if cpu_c is .None { cpu_c = zone_cpu }
+    let general_c: Option<f32> = match (cpu_c, gpu_c) {
+        (.Some(a), .Some(b)) => if a >= b { Option<f32>.Some(a) } else { Option<f32>.Some(b) }
+        (a, b) => match a {
+            .Some(x) => Option<f32>.Some(x)
+            .None => match b {
+                .Some(y) => Option<f32>.Some(y)
+                .None => zone_temp
+            }
+        }
+    }
+    let status = ThermalStatus.classify(s.last_status, general_c, pressure)
+
+    let cpu_count = Platform.ks_cpu_refresh()
+    let cpu_usage: Vec<f32> = []
+    let cpu_freq: Vec<u32> = []
+    let ci: i32 = 0i32
+    let cpu_freq_mhz: u32 = 0u32
+    while ci < cpu_count {
+        cpu_usage.push(Platform.ks_cpu_usage_x1000(ci).to_f32() / 1000.0)
+        let f = Platform.ks_cpu_freq_mhz(ci)
+        cpu_freq.push(f)
+        if f > cpu_freq_mhz { cpu_freq_mhz = f }
+        ci += 1i32
+    }
+    let cpu_slots = linux_cpu_core_slots(LINUX_CPU_ROOT.clone(), cpu_usage.len(), s.threads_per_core)
+    let cores = linux_core_list(sensors.clone(), s.physical_cpus, s.threads_per_core, filtered.clone(), cpu_usage.clone(), cpu_freq.clone(), cpu_slots)
+    let core_gaps = linux_core_gaps(cores.clone())
+    let (processes, process_total) = collect_processes()
+    let groups = linux_group_temps(rows.clone())
+
+    let (cpu_w, next_rapl) = linux_rapl_step(rapl.clone(), now_ms)
+    let gpu_w = linux_gpu_power_w(sensors.clone())
+    let mem_total = Platform.ks_sys_u64(0)
+    let mem_used = Platform.ks_mem_used()
+    let swap_used = Platform.ks_mem_swap_used()
+    let pressure_raw = Platform.ks_mem_pressure_pct()
+    let mem_pressure_pct: Option<f32> = if pressure_raw >= 0i32 { Option<f32>.Some(pressure_raw.to_f32()) } else { Option<f32>.None }
+    let gpu_busy_value: Option<f32> = linux_gpu_usage_from(sensors.gpu_busy.clone())
+    let gpu_usage_available = gpu_busy_value is .Some(_)
+    let gpu_usage = match gpu_busy_value { .Some(v) => v, .None => 0.0 }
+    let gpu_freq_mhz: u32 = match sensors.gpu_freq.clone() {
+        .Some(path) => match linux_read_u64(path) {
+            .Some(hz) => (hz / 1000000u64).to_u32()
+            .None => 0u32
+        }
+        .None => 0u32
+    }
+    let fans: Vec<FanReading> = []
+    for fan in sensors.fans.view_of() {
+        match linux_read_u64(fan.input.clone()) {
+            .Some(rpm) => if rpm > 0u64 {
+                fans.push(FanReading { name: fan.name.clone(), rpm, max_rpm: Option<u64>.None })
+            }
+            .None => {}
+        }
+    }
+    let battery_n = Platform.ks_battery(0)
+    let battery_percent: Option<u64> = if battery_n >= 0i32 { Option<u64>.Some(battery_n.to_u64()) } else { Option<u64>.None }
+    let present = Platform.ks_battery(3) != 0i32
+    let battery_plugged: Option<bool> = if present { Option<bool>.Some(Platform.ks_battery(2) != 0i32) } else { Option<bool>.None }
+    let power = PowerReading {
+        cpu_w,
+        gpu_w,
+        ane_w: Option<f32>.None,
+        ram_w: Option<f32>.None,
+        chip_w: Option<f32>.None,
+        sys_w: Option<f32>.None,
+        display_w: Option<f32>.None,
+        dc_in_w: Option<f32>.None,
+        cpu_usage: Platform.ks_cpu_total_x1000().to_f32() / 1000.0,
+        gpu_usage,
+        gpu_usage_available,
+        cpu_freq_mhz,
+        gpu_freq_mhz,
+        perf_freq_mhz: Option<u32>.None,
+        eff_freq_mhz: Option<u32>.None,
+        super_freq_mhz: Option<u32>.None,
+        mem_used,
+        mem_total,
+        swap_used,
+        mem_pressure_pct,
+        battery_percent,
+        battery_charging: Platform.ks_battery(1) != 0i32,
+        battery_plugged,
+        fans: fans.clone(),
+    }
+    let sensor_total = rows.len()
+    let cores_n = cores.len()
+    let warnings = s.warnings.clone()
+    match linux_rapl_warning(next_rapl.clone()) {
+        .Some(w) => warnings.push(w)
+        .None => {}
+    }
+    let snap = Snapshot {
+        seq,
+        tick_ms: 1000u64,
+        chip: ChipInfo {
+            brand: s.chip.brand.clone(),
+            model: s.chip.model.clone(),
+            memory_gb: s.chip.memory_gb,
+            cores: cores_n,
+            gpu_cores: s.chip.gpu_cores,
+            core_gaps: core_gaps.clone(),
+        },
+        general_c,
+        cpu_c,
+        gpu_c,
+        status,
+        pressure,
+        groups,
+        cores: cores.clone(),
+        sensors: rows.clone(),
+        sensor_total,
+        power,
+        processes,
+        process_total,
+        warnings: warnings.clone(),
+    }
+    let next = LinuxSampler {
+        sensors,
+        rapl: next_rapl,
+        chip: s.chip.clone(),
+        logical_cpus: s.logical_cpus,
+        physical_cpus: s.physical_cpus,
+        threads_per_core: s.threads_per_core,
+        warnings: s.warnings.clone(),
+        last_status: status,
+        seq,
+        spike: next_spike,
+        last_sample_ms: now_ms,
+    }
+    (snap, next)
+}

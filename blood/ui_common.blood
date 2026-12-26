@@ -1,0 +1,451 @@
+namespace kitsara
+
+fn hex_nibble(b: u8) -> u8 {
+    if b >= 48u8 && b <= 57u8 { return b - 48u8 }
+    if b >= 97u8 && b <= 102u8 { return b - 97u8 + 10u8 }
+    if b >= 65u8 && b <= 70u8 { return b - 65u8 + 10u8 }
+    0u8
+}
+
+pub fn hex_rgb(hex: str) -> (u8, u8, u8) {
+    if !hex_valid(hex) { return (0xf0u8, 0x4bu8, 0x2fu8) }
+    let r = (hex_nibble(hex.byte(1u64)) << 4u8) | hex_nibble(hex.byte(2u64))
+    let g = (hex_nibble(hex.byte(3u64)) << 4u8) | hex_nibble(hex.byte(4u64))
+    let b = (hex_nibble(hex.byte(5u64)) << 4u8) | hex_nibble(hex.byte(6u64))
+    (r, g, b)
+}
+
+pub fn hex_color(hex: str) -> ui.Color {
+    let (r, g, b) = hex_rgb(hex)
+    ui.Color.srgb(r, g, b, 1.0)
+}
+
+pub fn hex_color_alpha(hex: str, a: f32) -> ui.Color {
+    let (r, g, b) = hex_rgb(hex)
+    ui.Color.srgb(r, g, b, a)
+}
+
+pub fn accent_color(a: AppearanceSettings) -> ui.Color {
+    hex_color(a.accent.clone())
+}
+
+pub fn thermal_color(a: AppearanceSettings, status: ThermalStatus) -> ui.Color {
+    match status {
+        .Normal => hex_color(a.thermal.normal.clone())
+        .Atencao => hex_color(a.thermal.atencao.clone())
+        .Quente => hex_color(a.thermal.quente.clone())
+        .Critico => hex_color(a.thermal.critico.clone())
+    }
+}
+
+pub fn status_ink_color(a: AppearanceSettings, status: ThermalStatus) -> ui.Color {
+    if status is .Normal { ui.Color.srgb(0xf4u8, 0xf4u8, 0xf5u8, 1.0) } else { thermal_color(a, status) }
+}
+
+pub fn status_dot(status: ThermalStatus) -> str {
+    match status {
+        .Normal => "🟢"
+        .Atencao => "🟡"
+        .Quente => "🟠"
+        .Critico => "🔴"
+    }
+}
+
+pub fn accent_presets() -> Vec<str> {
+    ["#f04b2f", "#e3a33f", "#4fbf8f", "#5c9fe0", "#9c8cf2", "#e26d9b", "#d8cbb6"]
+}
+
+pub fn on_face(appearance: AppearanceSettings, weight: u8) -> u8 {
+    if appearance.font == "technical" { ui.FACE_MONO } else { weight }
+}
+
+pub fn kitsara_theme(appearance: AppearanceSettings) -> ui.Theme {
+    ui.Theme {
+        bg: hex_color("#12100e".clone()),
+        surface: hex_color("#181411".clone()),
+        border: hex_color_alpha("#f2eadb".clone(), 0.09),
+        text: hex_color("#f3ecdf".clone()),
+        muted: hex_color("#b3a391".clone()),
+        subtle: hex_color("#978572".clone()),
+        accent: accent_color(appearance),
+    }
+}
+
+pub fn line_color(alpha: f32) -> ui.Color { hex_color_alpha("#f2eadb".clone(), alpha) }
+pub fn side_color() -> ui.Color { hex_color("#0c0a09".clone()) }
+pub fn side_active_color() -> ui.Color { hex_color("#1c1714".clone()) }
+pub fn panel_color() -> ui.Color { hex_color("#181411".clone()) }
+pub fn ink_color() -> ui.Color { hex_color("#f3ecdf".clone()) }
+pub fn muted_color() -> ui.Color { hex_color("#b3a391".clone()) }
+pub fn faint_color() -> ui.Color { hex_color("#978572".clone()) }
+pub fn track_color() -> ui.Color { line_color(0.14) }
+pub fn motion_pref(enabled: bool) -> ui.MotionPref {
+    if enabled { ui.MotionPref.Full } else { ui.MotionPref.Instant }
+}
+pub fn accent_alpha(a: AppearanceSettings, alpha: f32) -> ui.Color { ui.Color.with_alpha(accent_color(a), alpha) }
+
+pub fn draw_meter<Msg>(mut v: ui.View<Msg>, key: str, fraction: f32, width: f32, height: f32, ink: ui.Color) {
+    let frac = fraction.clamp(0.0, 1.0)
+    let h = height.max(3.0)
+    let fill_w = if frac > 0.0 { (width * frac).max(3.0) } else { 0.0 }
+    let track_style = v.style(ui.Style { bg: .Some(track_color()), radius: h * 0.5, corners: .Capsule })
+    let fill_style = v.style(ui.Style { bg: .Some(ink), radius: h * 0.5, corners: .Capsule })
+    v.row("${key}-track", ui.Box { style: track_style, w: .Fixed { pt: width }, h: .Fixed { pt: h } }) { mut v =>
+        v.rect("${key}-fill", ui.Box { style: fill_style, w: .Fixed { pt: fill_w }, h: .Fixed { pt: h } })
+    }
+}
+
+fn ambient_mask_alpha(d: f32) -> f32 {
+    if d < 0.32 {
+        0.15 * (1.0 - (d / 0.32) * 0.30)
+    } else if d < 0.56 {
+        0.15 * (0.70 - ((d - 0.32) / 0.24) * 0.45)
+    } else if d < 0.80 {
+        0.15 * 0.25 * (1.0 - (d - 0.56) / 0.24)
+    } else { 0.0 }
+}
+
+pub fn draw_ambient_grid(mut c: ui.canvas.Ctx, appearance: AppearanceSettings, status: ThermalStatus) {
+    if !appearance.ambient { return }
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let accent = accent_color(appearance.clone())
+    let boost = if appearance.ambient_reactive {
+        match status {
+            .Normal => 1.0
+            .Atencao => 1.12
+            .Quente => 1.3
+            .Critico => 1.5
+        }
+    } else { 1.0 }
+    let glow_cx = w * 0.9
+    let glow_cy = 0.0 - h * 0.1
+    let glow_rx = 720.0
+    let glow_ry = 540.0
+    let a_center = ui.Color.with_alpha(accent, std.f32.min(0.10 * boost, 1.0))
+    let a_mid = ui.Color.with_alpha(accent, std.f32.min(0.04 * boost, 1.0))
+    let a_outer = ui.Color.with_alpha(accent, std.f32.min(0.01 * boost, 1.0))
+    let a_zero = ui.Color.with_alpha(accent, 0.0)
+    let segs: u64 = 24u64
+    let seg_i = 0u64
+    while seg_i < segs {
+        let a0 = 6.28318 * seg_i.to_f32() / segs.to_f32()
+        let a1 = 6.28318 * (seg_i + 1u64).to_f32() / segs.to_f32()
+        let p40_0 = ui.canvas.Pt.new(glow_cx + std.f32.cos(a0) * glow_rx * 0.4, glow_cy + std.f32.sin(a0) * glow_ry * 0.4)
+        let p40_1 = ui.canvas.Pt.new(glow_cx + std.f32.cos(a1) * glow_rx * 0.4, glow_cy + std.f32.sin(a1) * glow_ry * 0.4)
+        let p66_0 = ui.canvas.Pt.new(glow_cx + std.f32.cos(a0) * glow_rx * 0.66, glow_cy + std.f32.sin(a0) * glow_ry * 0.66)
+        let p66_1 = ui.canvas.Pt.new(glow_cx + std.f32.cos(a1) * glow_rx * 0.66, glow_cy + std.f32.sin(a1) * glow_ry * 0.66)
+        let p82_0 = ui.canvas.Pt.new(glow_cx + std.f32.cos(a0) * glow_rx * 0.82, glow_cy + std.f32.sin(a0) * glow_ry * 0.82)
+        let p82_1 = ui.canvas.Pt.new(glow_cx + std.f32.cos(a1) * glow_rx * 0.82, glow_cy + std.f32.sin(a1) * glow_ry * 0.82)
+        let center = ui.canvas.Pt.new(glow_cx, glow_cy)
+        c.tri(center, p40_0, p40_1, a_center, a_mid, a_mid, 0u32)
+        c.tri(p40_0, p40_1, p66_1, a_mid, a_mid, a_outer, 0u32)
+        c.tri(p40_0, p66_1, p66_0, a_mid, a_outer, a_outer, 0u32)
+        c.tri(p66_0, p66_1, p82_1, a_outer, a_outer, a_zero, 0u32)
+        c.tri(p66_0, p82_1, p82_0, a_outer, a_zero, a_zero, 0u32)
+        seg_i += 1u64
+    }
+    let mask_cx = w * 0.94
+    let mask_cy = 0.0 - h * 0.08
+    let mask_rx = 520.0
+    let mask_ry = 420.0
+    let col = 0u64
+    while col.to_f32() * 16.0 < mask_rx * 2.0 {
+        let x = mask_cx - mask_rx + col.to_f32() * 16.0
+        if x >= 0.0 && x <= w {
+            let dx = (x - mask_cx) / mask_rx
+            if std.f32.abs(dx) < 0.8 {
+                let ymax = mask_ry * std.f32.sqrt(std.f32.max(0.64 - dx * dx, 0.0))
+                let y0 = std.f32.max(mask_cy - ymax, 0.0)
+                let y1 = std.f32.min(mask_cy + ymax, h)
+                if y1 > y0 {
+                    let seg = 0u64
+                    while seg < 3u64 {
+                        let sy0 = y0 + (y1 - y0) * seg.to_f32() / 3.0
+                        let sy1 = y0 + (y1 - y0) * (seg + 1u64).to_f32() / 3.0
+                        let my = (sy0 + sy1) * 0.5
+                        let dy = (my - mask_cy) / mask_ry
+                        let d = std.f32.sqrt(dx * dx + dy * dy)
+                        let alpha = ambient_mask_alpha(d) * boost
+                        if alpha > 0.0005 {
+                            c.line(ui.canvas.Pt.new(x, sy0), ui.canvas.Pt.new(x, sy1), ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.with_alpha(accent, alpha) })
+                        }
+                        seg += 1u64
+                    }
+                }
+            }
+        }
+        col += 1u64
+    }
+    let row = 0u64
+    while row.to_f32() * 16.0 < mask_ry * 1.6 {
+        let y = mask_cy + row.to_f32() * 16.0
+        if y >= 0.0 && y <= h {
+            let dy = (y - mask_cy) / mask_ry
+            if std.f32.abs(dy) < 0.8 {
+                let xmax = mask_rx * std.f32.sqrt(std.f32.max(0.64 - dy * dy, 0.0))
+                let x0 = std.f32.max(mask_cx - xmax, 0.0)
+                let x1 = std.f32.min(mask_cx + xmax, w)
+                if x1 > x0 {
+                    let seg = 0u64
+                    while seg < 3u64 {
+                        let sx0 = x0 + (x1 - x0) * seg.to_f32() / 3.0
+                        let sx1 = x0 + (x1 - x0) * (seg + 1u64).to_f32() / 3.0
+                        let mx = (sx0 + sx1) * 0.5
+                        let dx = (mx - mask_cx) / mask_rx
+                        let d = std.f32.sqrt(dx * dx + dy * dy)
+                        let alpha = ambient_mask_alpha(d) * boost
+                        if alpha > 0.0005 {
+                            c.line(ui.canvas.Pt.new(sx0, y), ui.canvas.Pt.new(sx1, y), ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.with_alpha(accent, alpha) })
+                        }
+                        seg += 1u64
+                    }
+                }
+            }
+        }
+        row += 1u64
+    }
+}
+
+pub fn draw_gauge<Msg>(mut v: ui.View<Msg>, key: str, width: f32, temp: f32, color: ui.Color, track: ui.Color, faint: ui.Color) {
+    let pct = ((temp - 30.0) / 80.0).clamp(0.0, 1.0)
+    let marker_x = pct * (width - 1.0)
+    v.canvas_static("${key}-canvas", ui.Size { w: width, h: 24.0 }, |mut c: ui.canvas.Ctx| {
+        let i = 0u64
+        while i <= 16u64 {
+            let val = 30u64 + i * 5u64
+            let tp = ((val.to_f32() - 30.0) / 80.0).clamp(0.0, 1.0)
+            let tx = tp * (width - 1.0)
+            let major = val % 10u64 == 0u64
+            let hgt = if major { 9.0 } else { 5.0 }
+            let a = if major { 0.34 } else { 0.16 }
+            c.line(ui.canvas.Pt.new(tx, 19.0 - hgt), ui.canvas.Pt.new(tx, 19.0), ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.with_alpha(ui.Color.srgb(0xf2u8, 0xeau8, 0xdbu8, 1.0), a) })
+            i += 1u64
+        }
+        c.line(ui.canvas.Pt.new(0.0, 22.5), ui.canvas.Pt.new(width, 22.5), ui.canvas.StrokeStyle { width: 3.0, ink: track })
+        if pct > 0.0 {
+            c.line(ui.canvas.Pt.new(0.0, 22.5), ui.canvas.Pt.new(marker_x, 22.5), ui.canvas.StrokeStyle { width: 3.0, ink: color })
+        }
+        c.line(ui.canvas.Pt.new(marker_x, 2.0), ui.canvas.Pt.new(marker_x, 24.0), ui.canvas.StrokeStyle { width: 2.0, ink: color })
+        let d = 3.4
+        c.tri_solid(ui.canvas.Pt.new(marker_x, 2.0 - d), ui.canvas.Pt.new(marker_x + d, 2.0), ui.canvas.Pt.new(marker_x, 2.0 + d), color, 0u32)
+        c.tri_solid(ui.canvas.Pt.new(marker_x, 2.0 - d), ui.canvas.Pt.new(marker_x, 2.0 + d), ui.canvas.Pt.new(marker_x - d, 2.0), color, 0u32)
+    })
+    let label_style = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_MONO), color: .Some(faint), text_align: .Some(ui.TextAlign.Center) })
+    v.row("${key}-labels", ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 0.0 }) { mut v =>
+        let labels: [u64; 4] = [40u64, 60u64, 80u64, 100u64]
+        let cursor: f32 = 0.0
+        for idx in 0..4u64 {
+            let val = labels[idx]
+            let center = ((val.to_f32() - 30.0) / 80.0) * width
+            let left = std.f32.max(center - 12.0, 0.0)
+            let gapw = std.f32.max(left - cursor, 0.0)
+            v.spacer("${key}-sp-${val}", .Fixed { pt: gapw }, .Hug)
+            v.text_box("${key}-lb-${val}", "${val}", .Fixed { pt: 24.0 }, .Hug, label_style)
+            cursor = left + 24.0
+        }
+    }
+}
+
+pub fn draw_chart_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.8, ink }
+    c.line(ui.canvas.Pt.new(2.5, 12.25), ui.canvas.Pt.new(2.5, 7.75), st)
+    c.line(ui.canvas.Pt.new(7.5, 12.25), ui.canvas.Pt.new(7.5, 2.75), st)
+    c.line(ui.canvas.Pt.new(12.5, 12.25), ui.canvas.Pt.new(12.5, 5.75), st)
+}
+
+pub fn draw_search_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.5, ink }
+    c.arc(ui.canvas.Pt.new(6.0, 6.0), 3.9, 0.0, 6.28318, st)
+    c.line(ui.canvas.Pt.new(8.8, 8.8), ui.canvas.Pt.new(12.2, 12.2), st)
+}
+
+pub fn draw_battery_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.4, ink }
+    c.line(ui.canvas.Pt.new(1.35, 4.2), ui.canvas.Pt.new(11.85, 4.2), st)
+    c.line(ui.canvas.Pt.new(11.85, 4.2), ui.canvas.Pt.new(11.85, 10.8), st)
+    c.line(ui.canvas.Pt.new(11.85, 10.8), ui.canvas.Pt.new(1.35, 10.8), st)
+    c.line(ui.canvas.Pt.new(1.35, 10.8), ui.canvas.Pt.new(1.35, 4.2), st)
+    c.line(ui.canvas.Pt.new(11.85, 6.3), ui.canvas.Pt.new(13.65, 6.3), st)
+    c.line(ui.canvas.Pt.new(13.65, 6.3), ui.canvas.Pt.new(13.65, 8.7), st)
+    c.line(ui.canvas.Pt.new(13.65, 8.7), ui.canvas.Pt.new(11.85, 8.7), st)
+    c.line(ui.canvas.Pt.new(3.8, 7.5), ui.canvas.Pt.new(10.5, 7.5), st)
+}
+
+pub fn draw_clock_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.4, ink }
+    c.arc(ui.canvas.Pt.new(7.5, 7.5), 5.8, 0.0, 6.28318, st)
+    c.line(ui.canvas.Pt.new(7.5, 4.5), ui.canvas.Pt.new(7.5, 7.7), st)
+    c.line(ui.canvas.Pt.new(7.5, 7.7), ui.canvas.Pt.new(10.4, 9.5), st)
+}
+
+pub fn draw_bell_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.4, ink }
+    c.quad_bezier(ui.canvas.Pt.new(4.5, 12.5), ui.canvas.Pt.new(5.2, 10.5), ui.canvas.Pt.new(5.2, 8.3), st)
+    c.line(ui.canvas.Pt.new(5.2, 8.3), ui.canvas.Pt.new(5.2, 7.2), st)
+    c.arc(ui.canvas.Pt.new(8.5, 7.2), 3.3, 3.14159, 6.28318, st)
+    c.line(ui.canvas.Pt.new(11.8, 7.2), ui.canvas.Pt.new(11.8, 8.3), st)
+    c.quad_bezier(ui.canvas.Pt.new(11.8, 8.3), ui.canvas.Pt.new(11.8, 10.5), ui.canvas.Pt.new(12.5, 12.5), st)
+    c.line(ui.canvas.Pt.new(4.5, 12.5), ui.canvas.Pt.new(12.5, 12.5), st)
+    c.line(ui.canvas.Pt.new(8.5, 13.2), ui.canvas.Pt.new(8.5, 14.5), ui.canvas.StrokeStyle { width: 1.8, ink })
+}
+
+pub fn draw_lock_icon(mut c: ui.canvas.Ctx, ink: ui.Color, size: f32) {
+    let k = size / 15.0
+    let st = ui.canvas.StrokeStyle { width: 1.3 * k, ink }
+    c.line(ui.canvas.Pt.new(5.0 * k, 7.25 * k), ui.canvas.Pt.new(5.0 * k, 5.25 * k), st)
+    c.arc(ui.canvas.Pt.new(7.5 * k, 5.25 * k), 2.5 * k, 3.14159, 6.28318, st)
+    c.line(ui.canvas.Pt.new(10.0 * k, 5.25 * k), ui.canvas.Pt.new(10.0 * k, 7.25 * k), st)
+    c.line(ui.canvas.Pt.new(4.0 * k, 7.25 * k), ui.canvas.Pt.new(11.0 * k, 7.25 * k), st)
+    c.line(ui.canvas.Pt.new(11.0 * k, 7.25 * k), ui.canvas.Pt.new(11.0 * k, 12.25 * k), st)
+    c.line(ui.canvas.Pt.new(11.0 * k, 12.25 * k), ui.canvas.Pt.new(4.0 * k, 12.25 * k), st)
+    c.line(ui.canvas.Pt.new(4.0 * k, 12.25 * k), ui.canvas.Pt.new(4.0 * k, 7.25 * k), st)
+}
+
+pub fn draw_settings_icon(mut c: ui.canvas.Ctx, kind: u64, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.3, ink }
+    if kind == 0u64 {
+        c.line(ui.canvas.Pt.new(2.3, 2.7), ui.canvas.Pt.new(12.7, 2.7), st)
+        c.line(ui.canvas.Pt.new(12.7, 2.7), ui.canvas.Pt.new(12.7, 12.3), st)
+        c.line(ui.canvas.Pt.new(12.7, 12.3), ui.canvas.Pt.new(2.3, 12.3), st)
+        c.line(ui.canvas.Pt.new(2.3, 12.3), ui.canvas.Pt.new(2.3, 2.7), st)
+        c.line(ui.canvas.Pt.new(4.7, 7.5), ui.canvas.Pt.new(6.9, 9.7), st)
+        c.line(ui.canvas.Pt.new(6.9, 9.7), ui.canvas.Pt.new(10.7, 5.3), st)
+    } else if kind == 1u64 {
+        c.line(ui.canvas.Pt.new(1.85, 2.15), ui.canvas.Pt.new(6.35, 2.15), st)
+        c.line(ui.canvas.Pt.new(6.35, 2.15), ui.canvas.Pt.new(6.35, 6.35), st)
+        c.line(ui.canvas.Pt.new(6.35, 6.35), ui.canvas.Pt.new(1.85, 6.35), st)
+        c.line(ui.canvas.Pt.new(1.85, 6.35), ui.canvas.Pt.new(1.85, 2.15), st)
+        c.line(ui.canvas.Pt.new(8.55, 2.15), ui.canvas.Pt.new(13.15, 2.15), st)
+        c.line(ui.canvas.Pt.new(13.15, 2.15), ui.canvas.Pt.new(13.15, 6.35), st)
+        c.line(ui.canvas.Pt.new(13.15, 6.35), ui.canvas.Pt.new(8.55, 6.35), st)
+        c.line(ui.canvas.Pt.new(8.55, 6.35), ui.canvas.Pt.new(8.55, 2.15), st)
+        c.line(ui.canvas.Pt.new(1.85, 8.55), ui.canvas.Pt.new(6.35, 8.55), st)
+        c.line(ui.canvas.Pt.new(6.35, 8.55), ui.canvas.Pt.new(6.35, 12.85), st)
+        c.line(ui.canvas.Pt.new(6.35, 12.85), ui.canvas.Pt.new(1.85, 12.85), st)
+        c.line(ui.canvas.Pt.new(1.85, 12.85), ui.canvas.Pt.new(1.85, 8.55), st)
+        c.line(ui.canvas.Pt.new(8.55, 8.55), ui.canvas.Pt.new(13.15, 8.55), st)
+        c.line(ui.canvas.Pt.new(13.15, 8.55), ui.canvas.Pt.new(13.15, 12.85), st)
+        c.line(ui.canvas.Pt.new(13.15, 12.85), ui.canvas.Pt.new(8.55, 12.85), st)
+        c.line(ui.canvas.Pt.new(8.55, 12.85), ui.canvas.Pt.new(8.55, 8.55), st)
+    } else if kind == 2u64 {
+        c.line(ui.canvas.Pt.new(1.9, 2.4), ui.canvas.Pt.new(13.1, 2.4), st)
+        c.line(ui.canvas.Pt.new(13.1, 2.4), ui.canvas.Pt.new(13.1, 9.6), st)
+        c.line(ui.canvas.Pt.new(13.1, 9.6), ui.canvas.Pt.new(1.9, 9.6), st)
+        c.line(ui.canvas.Pt.new(1.9, 9.6), ui.canvas.Pt.new(1.9, 2.4), st)
+        c.line(ui.canvas.Pt.new(7.5, 9.6), ui.canvas.Pt.new(7.5, 12.6), st)
+        c.line(ui.canvas.Pt.new(4.7, 12.6), ui.canvas.Pt.new(10.3, 12.6), st)
+    } else if kind == 3u64 {
+        c.quad_bezier(ui.canvas.Pt.new(7.5, 12.9), ui.canvas.Pt.new(2.6, 9.6), ui.canvas.Pt.new(2.6, 5.4), st)
+        c.quad_bezier(ui.canvas.Pt.new(2.6, 5.4), ui.canvas.Pt.new(2.6, 2.9), ui.canvas.Pt.new(5.0, 2.6), st)
+        c.quad_bezier(ui.canvas.Pt.new(5.0, 2.6), ui.canvas.Pt.new(6.7, 2.5), ui.canvas.Pt.new(7.5, 4.6), st)
+        c.quad_bezier(ui.canvas.Pt.new(7.5, 4.6), ui.canvas.Pt.new(8.3, 2.5), ui.canvas.Pt.new(10.0, 2.6), st)
+        c.quad_bezier(ui.canvas.Pt.new(10.0, 2.6), ui.canvas.Pt.new(12.4, 2.9), ui.canvas.Pt.new(12.4, 5.4), st)
+        c.quad_bezier(ui.canvas.Pt.new(12.4, 5.4), ui.canvas.Pt.new(12.4, 9.6), ui.canvas.Pt.new(7.5, 12.9), st)
+    }
+}
+
+pub fn draw_trash_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.3, ink }
+    c.line(ui.canvas.Pt.new(2.9, 4.0), ui.canvas.Pt.new(12.1, 4.0), st)
+    c.line(ui.canvas.Pt.new(5.7, 4.0), ui.canvas.Pt.new(6.1, 2.2), st)
+    c.line(ui.canvas.Pt.new(6.1, 2.2), ui.canvas.Pt.new(8.9, 2.2), st)
+    c.line(ui.canvas.Pt.new(8.9, 2.2), ui.canvas.Pt.new(9.3, 4.0), st)
+    c.line(ui.canvas.Pt.new(4.1, 4.0), ui.canvas.Pt.new(4.8, 12.8), st)
+    c.line(ui.canvas.Pt.new(4.8, 12.8), ui.canvas.Pt.new(10.2, 12.8), st)
+    c.line(ui.canvas.Pt.new(10.2, 12.8), ui.canvas.Pt.new(10.9, 4.0), st)
+    c.line(ui.canvas.Pt.new(6.0, 6.6), ui.canvas.Pt.new(6.2, 10.8), st)
+    c.line(ui.canvas.Pt.new(9.0, 6.6), ui.canvas.Pt.new(8.8, 10.8), st)
+}
+
+pub fn draw_check_icon(mut c: ui.canvas.Ctx, ink: ui.Color, size: f32) {
+    let k = size / 15.0
+    let st = ui.canvas.StrokeStyle { width: 2.0 * k, ink }
+    c.line(ui.canvas.Pt.new(2.6 * k, 7.7 * k), ui.canvas.Pt.new(6.0 * k, 11.0 * k), st)
+    c.line(ui.canvas.Pt.new(6.0 * k, 11.0 * k), ui.canvas.Pt.new(12.4 * k, 3.6 * k), st)
+}
+
+pub fn draw_nav_icon(mut c: ui.canvas.Ctx, kind: u64, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.4, ink }
+    if kind == 0u64 {
+        c.line(ui.canvas.Pt.new(2.5, 2.5), ui.canvas.Pt.new(7.2, 2.5), st)
+        c.line(ui.canvas.Pt.new(7.2, 2.5), ui.canvas.Pt.new(7.2, 7.2), st)
+        c.line(ui.canvas.Pt.new(7.2, 7.2), ui.canvas.Pt.new(2.5, 7.2), st)
+        c.line(ui.canvas.Pt.new(2.5, 7.2), ui.canvas.Pt.new(2.5, 2.5), st)
+        c.line(ui.canvas.Pt.new(9.8, 2.5), ui.canvas.Pt.new(14.5, 2.5), st)
+        c.line(ui.canvas.Pt.new(14.5, 2.5), ui.canvas.Pt.new(14.5, 7.2), st)
+        c.line(ui.canvas.Pt.new(14.5, 7.2), ui.canvas.Pt.new(9.8, 7.2), st)
+        c.line(ui.canvas.Pt.new(9.8, 7.2), ui.canvas.Pt.new(9.8, 2.5), st)
+        c.line(ui.canvas.Pt.new(2.5, 9.8), ui.canvas.Pt.new(7.2, 9.8), st)
+        c.line(ui.canvas.Pt.new(7.2, 9.8), ui.canvas.Pt.new(7.2, 14.5), st)
+        c.line(ui.canvas.Pt.new(7.2, 14.5), ui.canvas.Pt.new(2.5, 14.5), st)
+        c.line(ui.canvas.Pt.new(2.5, 14.5), ui.canvas.Pt.new(2.5, 9.8), st)
+        c.line(ui.canvas.Pt.new(9.8, 9.8), ui.canvas.Pt.new(14.5, 9.8), st)
+        c.line(ui.canvas.Pt.new(14.5, 9.8), ui.canvas.Pt.new(14.5, 14.5), st)
+        c.line(ui.canvas.Pt.new(14.5, 14.5), ui.canvas.Pt.new(9.8, 14.5), st)
+        c.line(ui.canvas.Pt.new(9.8, 14.5), ui.canvas.Pt.new(9.8, 9.8), st)
+    } else if kind == 1u64 {
+        c.line(ui.canvas.Pt.new(4.5, 2.5), ui.canvas.Pt.new(13.5, 2.5), st)
+        c.line(ui.canvas.Pt.new(13.5, 2.5), ui.canvas.Pt.new(13.5, 14.5), st)
+        c.line(ui.canvas.Pt.new(13.5, 14.5), ui.canvas.Pt.new(4.5, 14.5), st)
+        c.line(ui.canvas.Pt.new(4.5, 14.5), ui.canvas.Pt.new(4.5, 2.5), st)
+        c.line(ui.canvas.Pt.new(7.5, 6.0), ui.canvas.Pt.new(10.5, 6.0), st)
+        c.line(ui.canvas.Pt.new(10.5, 6.0), ui.canvas.Pt.new(10.5, 11.0), st)
+        c.line(ui.canvas.Pt.new(10.5, 11.0), ui.canvas.Pt.new(7.5, 11.0), st)
+        c.line(ui.canvas.Pt.new(7.5, 11.0), ui.canvas.Pt.new(7.5, 6.0), st)
+        c.line(ui.canvas.Pt.new(2.5, 5.5), ui.canvas.Pt.new(4.5, 5.5), st)
+        c.line(ui.canvas.Pt.new(2.5, 8.5), ui.canvas.Pt.new(4.5, 8.5), st)
+        c.line(ui.canvas.Pt.new(2.5, 11.5), ui.canvas.Pt.new(4.5, 11.5), st)
+    } else if kind == 2u64 {
+        let dot = ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(3.15, 3.8), ui.canvas.Pt.new(3.15, 4.0), dot)
+        c.line(ui.canvas.Pt.new(3.15, 8.3), ui.canvas.Pt.new(3.15, 8.5), dot)
+        c.line(ui.canvas.Pt.new(3.15, 12.8), ui.canvas.Pt.new(3.15, 13.0), dot)
+        c.line(ui.canvas.Pt.new(6.25, 3.9), ui.canvas.Pt.new(14.85, 3.9), st)
+        c.line(ui.canvas.Pt.new(6.25, 8.4), ui.canvas.Pt.new(14.85, 8.4), st)
+        c.line(ui.canvas.Pt.new(6.25, 12.9), ui.canvas.Pt.new(14.85, 12.9), st)
+    } else if kind == 3u64 {
+        c.arc(ui.canvas.Pt.new(8.5, 8.5), 2.2, 0.0, 6.28318, st)
+        c.arc(ui.canvas.Pt.new(8.5, 8.5), 5.0, -0.8, 0.8, st)
+        c.arc(ui.canvas.Pt.new(8.5, 8.5), 5.0, 2.34, 3.94, st)
+        c.arc(ui.canvas.Pt.new(8.5, 8.5), 7.4, -0.65, 0.65, st)
+        c.arc(ui.canvas.Pt.new(8.5, 8.5), 7.4, 2.49, 3.79, st)
+    } else if kind == 4u64 {
+        c.line(ui.canvas.Pt.new(3.0, 9.5), ui.canvas.Pt.new(10.0, 2.0), st)
+        c.line(ui.canvas.Pt.new(10.0, 2.0), ui.canvas.Pt.new(8.5, 7.5), st)
+        c.line(ui.canvas.Pt.new(8.5, 7.5), ui.canvas.Pt.new(14.0, 7.5), st)
+        c.line(ui.canvas.Pt.new(14.0, 7.5), ui.canvas.Pt.new(7.0, 15.0), st)
+        c.line(ui.canvas.Pt.new(7.0, 15.0), ui.canvas.Pt.new(8.5, 9.5), st)
+        c.line(ui.canvas.Pt.new(8.5, 9.5), ui.canvas.Pt.new(3.0, 9.5), st)
+    } else if kind == 5u64 {
+        c.line(ui.canvas.Pt.new(2.7, 4.4), ui.canvas.Pt.new(6.8, 4.4), st)
+        c.line(ui.canvas.Pt.new(6.8, 4.4), ui.canvas.Pt.new(8.1, 5.9), st)
+        c.line(ui.canvas.Pt.new(8.1, 5.9), ui.canvas.Pt.new(14.3, 5.9), st)
+        c.line(ui.canvas.Pt.new(14.3, 5.9), ui.canvas.Pt.new(14.3, 12.6), st)
+        c.line(ui.canvas.Pt.new(14.3, 12.6), ui.canvas.Pt.new(2.7, 12.6), st)
+        c.line(ui.canvas.Pt.new(2.7, 12.6), ui.canvas.Pt.new(2.7, 4.4), st)
+        c.line(ui.canvas.Pt.new(2.7, 8.2), ui.canvas.Pt.new(14.3, 8.2), st)
+    } else if kind == 6u64 {
+        c.arc(ui.canvas.Pt.new(8.5, 8.5), 5.0, 0.0, 6.28318, st)
+        c.arc(ui.canvas.Pt.new(8.5, 8.5), 2.2, 0.0, 6.28318, st)
+        let a: f32 = 0.0
+        while a < 6.28318 {
+            let x0 = 8.5 + 5.2 * std.f32.cos(a)
+            let y0 = 8.5 + 5.2 * std.f32.sin(a)
+            let x1 = 8.5 + 7.2 * std.f32.cos(a)
+            let y1 = 8.5 + 7.2 * std.f32.sin(a)
+            c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), st)
+            a += 0.785398
+        }
+    }
+}
+
+pub fn draw_power_bolt_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.25, ink }
+    c.line(ui.canvas.Pt.new(2.65, 8.38), ui.canvas.Pt.new(8.82, 1.77), st)
+    c.line(ui.canvas.Pt.new(8.82, 1.77), ui.canvas.Pt.new(7.5, 6.62), st)
+    c.line(ui.canvas.Pt.new(7.5, 6.62), ui.canvas.Pt.new(12.35, 6.62), st)
+    c.line(ui.canvas.Pt.new(12.35, 6.62), ui.canvas.Pt.new(6.18, 13.23), st)
+    c.line(ui.canvas.Pt.new(6.18, 13.23), ui.canvas.Pt.new(7.5, 8.38), st)
+    c.line(ui.canvas.Pt.new(7.5, 8.38), ui.canvas.Pt.new(2.65, 8.38), st)
+}

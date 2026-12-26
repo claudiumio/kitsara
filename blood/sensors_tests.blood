@@ -1,0 +1,109 @@
+namespace kitsara
+
+fn mean_or(v: Option<f32>, d: f32) -> f32 {
+    match v {
+        .Some(x) => x
+        .None => d
+    }
+}
+
+fn raw_value(key: str, temp: f32) -> SmcValue {
+    SmcValue { code: key_code_of(key), temp_c: temp }
+}
+
+test "group_for_key mirrors the label rules" {
+    assert group_for_key("TG0B", .None) is .Battery
+    assert group_for_key("TH0x", .Some("NAND")) is .Ssd
+    assert group_for_key("Tg0f", .Some("GPU 1")) is .Gpu
+    assert group_for_key("Tg0K", .None) is .Gpu
+    assert group_for_key("Tp02", .Some("CPU Performance Core 1")) is .Cpu
+    assert group_for_key("TPD0", .None) is .Board
+    assert group_for_key("TH0T", .None) is .Ssd
+    assert group_for_key("Tp09", .None) is .Cpu
+    assert group_for_key("T5SP", .None) is .Other
+}
+
+test "catalog maps M2 cores, picks calibrated GPU and averages CPU over cores" {
+    let keys: Vec<str> = []
+    for k in [
+        "Tp00","Tp01","Tp02","Tp05","Tp06","Tp09","Tp0D","Tp0E","Tp0f","Tp0g","Tp0j","Tp0k",
+        "Tp0n","Tp0o","Tp0r","Tp0s","Tg0e","Tg0f","TCMz","Ts0K","Ts0L","TB0T","TPD0",
+    ] {
+        keys.push(k.clone())
+    }
+    let tiers: Vec<(str, u64)> = [("E".clone(), 4u64), ("P".clone(), 4u64)]
+    let map = build_core_map("Apple M2".clone(), tiers.clone(), keys.clone())
+    assert map.source == "table"
+    assert map.slots.len() == 8u64
+    assert map.slots[0u64].keys[0u64] == "Tp0f"
+    assert map.slots[4u64].keys[0u64] == "Tp01"
+    let catalog = build_catalog(keys.clone(), map.clone(), "Apple M2".clone(), tiers.clone())
+    let raw: Vec<SmcValue> = []
+    raw.push(raw_value("Tp01", 62.0))
+    raw.push(raw_value("Tp05", 58.0))
+    raw.push(raw_value("Tp0f", 50.0))
+    raw.push(raw_value("Tp0j", 53.0))
+    raw.push(raw_value("Tp0n", 48.0))
+    raw.push(raw_value("Tp0r", 51.0))
+    raw.push(raw_value("Tg0e", 70.0))
+    raw.push(raw_value("Tg0f", 72.0))
+    raw.push(raw_value("TCMz", 79.0))
+    raw.push(raw_value("Ts0K", 45.0))
+    raw.push(raw_value("TB0T", 30.0))
+    raw.push(raw_value("TPD0", 58.0))
+    let report = catalog.evaluate(raw, map.clone())
+    let cpu = (62.0 + 58.0 + 50.0 + 53.0 + 48.0 + 51.0) / 6.0
+    assert mean_or(report.cpu_c, 0.0) > cpu - 0.01 && mean_or(report.cpu_c, 0.0) < cpu + 0.01
+    assert mean_or(report.gpu_c, 0.0) == 72.0
+    assert mean_or(report.general_c, 0.0) == 72.0
+    assert report.core_temps[0u64] == Option<f32>.Some(50.0)
+    assert report.core_temps[4u64] == Option<f32>.Some(62.0)
+    assert report.sensors.len() > 0u64
+    for r in report.sensors.view_of() {
+        if r.key == "Tp01" {
+            assert r.label_text == "CPU Performance Core 1"
+            assert r.core_label is .Some("P1")
+            assert r.group is .Cpu
+        }
+        if r.key == "Ts0K" { assert r.group is .Ssd }
+        if r.key == "TG0B" { assert false }
+    }
+}
+
+test "cpu fallback prefers physical probes over virtual dies" {
+    let keys: Vec<str> = []
+    for k in ["Tp00","Tp01","Tp02","TCMb","TCMz"] { keys.push(k.clone()) }
+    let tiers: Vec<(str, u64)> = []
+    let map = build_core_map("Apple M2".clone(), tiers.clone(), keys.clone())
+    let catalog = build_catalog(keys.clone(), map.clone(), "Apple M2".clone(), tiers.clone())
+    let raw: Vec<SmcValue> = []
+    raw.push(raw_value("Tp00", 55.0))
+    raw.push(raw_value("Tp01", 60.0))
+    raw.push(raw_value("Tp02", 68.0))
+    raw.push(raw_value("TCMb", 61.0))
+    raw.push(raw_value("TCMz", 79.0))
+    let report = catalog.evaluate(raw, map.clone())
+    assert mean_or(report.cpu_c, 0.0) == 60.0
+
+    let vkeys: Vec<str> = []
+    for k in ["TCMb", "TCMz"] { vkeys.push(k.clone()) }
+    let vmap = build_core_map("Apple M2".clone(), [], vkeys.clone())
+    let vcat = build_catalog(vkeys.clone(), vmap.clone(), "Apple M2".clone(), [])
+    let vraw: Vec<SmcValue> = []
+    vraw.push(raw_value("TCMb", 61.0))
+    vraw.push(raw_value("TCMz", 79.0))
+    let vreport = vcat.evaluate(vraw, vmap)
+    assert mean_or(vreport.cpu_c, 0.0) == 61.0
+}
+
+test "labels resolve through platform fallback" {
+    let platforms: Vec<str> = ["M2 Base".clone(), "M2".clone(), "Apple".clone()]
+    match describe("Tp01".clone(), platforms) {
+        .Some(d) => assert d == "CPU Performance Core 1"
+        .None => assert false
+    }
+    let candidates = platform_candidates("Apple M2".clone(), [("E".clone(), 4u64), ("P".clone(), 4u64)])
+    assert candidates.len() == 4u64
+    assert candidates[0u64] == "M2 Base"
+    assert candidates[1u64] == "M2"
+}

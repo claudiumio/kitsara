@@ -1,0 +1,226 @@
+namespace kitsara
+
+fn ui_test_snapshot() -> Snapshot {
+    Snapshot {
+        seq: 1u64,
+        tick_ms: 1000u64,
+        chip: ChipInfo { brand: "Test".clone(), model: "Test".clone(), memory_gb: 0u64, cores: 0u64, gpu_cores: 0u64, core_gaps: [] },
+        general_c: Option<f32>.Some(45.0),
+        cpu_c: Option<f32>.None,
+        gpu_c: Option<f32>.None,
+        status: ThermalStatus.Normal,
+        pressure: ThermalPressure.Nominal,
+        groups: [],
+        cores: [],
+        sensors: [],
+        sensor_total: 0u64,
+        power: PowerReading {
+            cpu_w: Option<f32>.None,
+            gpu_w: Option<f32>.None,
+            ane_w: Option<f32>.None,
+            ram_w: Option<f32>.None,
+            chip_w: Option<f32>.None,
+            sys_w: Option<f32>.None,
+            display_w: Option<f32>.None,
+            dc_in_w: Option<f32>.None,
+            cpu_usage: 0.0,
+            gpu_usage: 0.0,
+            gpu_usage_available: false,
+            cpu_freq_mhz: 0u32,
+            gpu_freq_mhz: 0u32,
+            perf_freq_mhz: Option<u32>.None,
+            eff_freq_mhz: Option<u32>.None,
+            super_freq_mhz: Option<u32>.None,
+            mem_used: 0u64,
+            mem_total: 1u64,
+            swap_used: 0u64,
+            mem_pressure_pct: Option<f32>.None,
+            battery_percent: Option<u64>.None,
+            battery_charging: false,
+            battery_plugged: Option<bool>.None,
+            fans: [],
+        },
+        processes: [],
+        process_total: 0u64,
+        warnings: [],
+    }
+}
+
+fn ui_test_state() -> AppState {
+    let now = 1700000000u64
+    let settings = settings_default()
+    let accent_input = settings.appearance.accent.clone()
+    let thermal_normal_input = settings.appearance.thermal.normal.clone()
+    let thermal_atencao_input = settings.appearance.thermal.atencao.clone()
+    let thermal_quente_input = settings.appearance.thermal.quente.clone()
+    let thermal_critico_input = settings.appearance.thermal.critico.clone()
+    AppState {
+        logo: ui.ImageId.none(),
+        snap: ui_test_snapshot(),
+        tab: Tab.Overview,
+        process_sort: ProcessSort.Cpu,
+        process_query: "",
+        sensor_filter: SensorFilter.All,
+        sensor_query: "",
+        settings,
+        contributor_pending: [],
+        contributor_email: "",
+        contributor_code: "",
+        contributor_code_sent: false,
+        contributor_verify_pending: false,
+        contributor_message: "",
+        storage_scan: Option<StorageScan>.None,
+        storage_selected: [],
+        storage_message: "",
+        storage_scanning: false,
+        storage_busy: false,
+        storage_progress: Option<ScanProgress>.None,
+        storage_error: "",
+        storage_result: Option<CleanupOutcome>.None,
+        storage_confirming: false,
+        storage_open_safe: true,
+        storage_open_review: true,
+        storage_open_protected: false,
+        storage_open_large: false,
+        storage_open_history: false,
+        storage_pending: [],
+        trash: Option<TrashSummary>.None,
+        snapshots: [],
+        now_secs: now,
+        history: [],
+        core_history: [],
+        audit: [],
+        sidebar_collapsed: false,
+        settings_section: SettingsSection.Appearance,
+        accent_input,
+        thermal_normal_input,
+        thermal_atencao_input,
+        thermal_quente_input,
+        thermal_critico_input,
+        settings_message: "",
+        alerts_enabled: true,
+    }
+}
+
+test "duplicate contributor verification is ignored while pending" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess, std.sys.Random.Live } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/test/.config")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/test/.local/share")
+        let app = ui_test_state()
+        app.contributor_email = "owner@example.com".clone()
+        app.contributor_code = "123456".clone()
+        let c1 = ui.Cmds.new<Msg>()
+        let c1 = on(mut app, move Msg.VerifyContributorCode, move c1)
+        assert c1.is_empty()
+        assert app.contributor_verify_pending
+        assert app.contributor_pending.len() == 1u64
+        let c2 = ui.Cmds.new<Msg>()
+        let c2 = on(mut app, move Msg.VerifyContributorCode, move c2)
+        assert c2.is_empty()
+        assert app.contributor_pending.len() == 1u64
+        assert app.contributor_message == "Checking code..."
+        let _ = apply_contributor_event(mut app, move ContributorEvent.CodeVerified {
+            result: VerifyOutcome.InvalidCode,
+        })
+        assert !app.contributor_verify_pending
+        assert !app.settings.contributor
+        assert app.contributor_pending.len() == 1u64
+        assert app.contributor_message.contains("wrong or has expired")
+    }
+}
+
+test "contributor success saves the flag and clears code state" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess, std.sys.Random.Live } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/test/.config")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/test/.local/share")
+        let app = ui_test_state()
+        app.contributor_code = "123456".clone()
+        app.contributor_code_sent = true
+        app.contributor_verify_pending = true
+        let _ = apply_contributor_event(mut app, move ContributorEvent.CodeVerified {
+            result: VerifyOutcome.Contributor,
+        })
+        assert !app.contributor_verify_pending
+        assert app.contributor_code == ""
+        assert !app.contributor_code_sent
+        assert app.settings.contributor
+        assert app.contributor_message.starts_with("Thank you")
+        assert settings_load().contributor
+    }
+}
+
+test "contributor request code validates email and marks code as sent" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess, std.sys.Random.Live } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/test/.config")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/test/.local/share")
+        let app = ui_test_state()
+        app.contributor_email = "  Owner@Example.com  ".clone()
+        let c1 = ui.Cmds.new<Msg>()
+        let c1 = on(mut app, move Msg.RequestContributorCode, move c1)
+        assert c1.is_empty()
+        assert app.contributor_pending.len() == 1u64
+        assert app.contributor_message == "Sending code..."
+        match app.contributor_pending[0u64] {
+            .RequestCode { email } => assert email == "owner@example.com"
+            _ => assert false
+        }
+        let _ = apply_contributor_event(mut app, move ContributorEvent.CodeRequested {
+            result: RequestOutcome.Sent,
+        })
+        assert app.contributor_code_sent
+        assert app.contributor_message.contains("6-digit code")
+    }
+}
+
+test "automatic cleanup notice keeps warnings and audit failure in app state" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/test/.config")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/test/.local/share")
+        let app = ui_test_state()
+        let result = AutoCleanupEvent {
+            ran: true,
+            now: 1700000000u64,
+            moved: 0u64,
+            moved_bytes: 0u64,
+            moved_ids: [],
+            message: "".clone(),
+            warnings: ["Cleanup cancelled; remaining items were left in place.".clone()],
+            audit_failed: true,
+            trash: TrashSummary { items: [], total_bytes: 0u64, partial: false, available: true, error: "".clone(), read_at: 1700000000u64 },
+            audit: [],
+        }
+        let changed = apply_storage_event(mut app, move StorageEvent.AutoFinished { result })
+        assert changed
+        assert app.storage_message == "Cleanup cancelled; remaining items were left in place. Audit log write failed."
+        assert app.storage_result is .None
+    }
+}
+
+test "storage command flush ignores late cancel and clears stale flag before scan" {
+    let app = ui_test_state()
+    let cmd_ch: std.sync.Channel<StorageCmd> = std.sync.Channel.new<StorageCmd>(8u64)
+    let cancel = std.sync.Atomic.new<u64>(1u64)
+    app.storage_scanning = false
+    app.storage_pending.push(StorageCmd.Cancel)
+    flush_storage_commands(mut app, cmd_ch, cancel)
+    assert cancel.load(std.sync.Ordering.Relaxed) == 0u64
+    app.storage_scanning = true
+    app.storage_pending.push(StorageCmd.Cancel)
+    flush_storage_commands(mut app, cmd_ch, cancel)
+    assert cancel.load(std.sync.Ordering.Relaxed) == 1u64
+    app.storage_pending.push(StorageCmd.Scan { ai_enabled: true })
+    flush_storage_commands(mut app, cmd_ch, cancel)
+    assert cancel.load(std.sync.Ordering.Relaxed) == 0u64
+    match cmd_ch.try_recv() {
+        .Ok { value } => match value {
+            .Scan { ai_enabled } => assert ai_enabled
+            _ => assert false
+        }
+        .Err { .. } => assert false
+    }
+    std.sync.Channel.release<StorageCmd>(move cmd_ch)
+}

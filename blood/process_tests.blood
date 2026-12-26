@@ -1,0 +1,10 @@
+namespace kitsara
+
+test "process filter matches name case-insensitively and pid digits" {
+    assert process_matches("Safari".clone(), 89204u64, "")
+    assert process_matches("Safari".clone(), 89204u64, "saf".clone())
+    assert process_matches("Safari".clone(), 89204u64, "89204".clone())
+    assert process_matches("WindowServer".clone(), 655u64, "server".clone())
+    assert !process_matches("Safari".clone(), 89204u64, "chrome".clone())
+    assert !process_matches("Safari".clone(), 89204u64, "99".clone())
+}

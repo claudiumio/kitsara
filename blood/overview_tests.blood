@@ -1,0 +1,65 @@
+namespace kitsara
+
+fn test_power_reading(
+    cpu_w: Option<f32>,
+    gpu_w: Option<f32>,
+    chip_w: Option<f32>,
+    sys_w: Option<f32>,
+) -> PowerReading {
+    PowerReading {
+        cpu_w,
+        gpu_w,
+        ane_w: Option<f32>.None,
+        ram_w: Option<f32>.None,
+        chip_w,
+        sys_w,
+        display_w: Option<f32>.None,
+        dc_in_w: Option<f32>.None,
+        cpu_usage: 0.0,
+        gpu_usage: 0.0,
+        gpu_usage_available: false,
+        cpu_freq_mhz: 0u32,
+        gpu_freq_mhz: 0u32,
+        perf_freq_mhz: Option<u32>.None,
+        eff_freq_mhz: Option<u32>.None,
+        super_freq_mhz: Option<u32>.None,
+        mem_used: 0u64,
+        mem_total: 1u64,
+        swap_used: 0u64,
+        mem_pressure_pct: Option<f32>.None,
+        battery_percent: Option<u64>.None,
+        battery_charging: false,
+        battery_plugged: Option<bool>.None,
+        fans: [],
+    }
+}
+
+test "overview power falls back to measured cpu and gpu watts" {
+    let linux = test_power_reading(Option<f32>.Some(12.0), Option<f32>.Some(5.0), Option<f32>.None, Option<f32>.None)
+    match power_chip_total(linux.clone()) {
+        .Some(v) => assert v == 17.0
+        .None => assert false
+    }
+    match power_system_total(linux.clone()) {
+        .Some(v) => assert v == 17.0
+        .None => assert false
+    }
+    assert power_scale(linux) == 17.0
+    let mac = test_power_reading(Option<f32>.Some(10.0), Option<f32>.Some(5.0), Option<f32>.Some(19.0), Option<f32>.Some(22.0))
+    match power_chip_total(mac.clone()) {
+        .Some(v) => assert v == 19.0
+        .None => assert false
+    }
+    match power_system_total(mac.clone()) {
+        .Some(v) => assert v == 22.0
+        .None => assert false
+    }
+    let only_cpu = test_power_reading(Option<f32>.Some(8.0), Option<f32>.None, Option<f32>.None, Option<f32>.None)
+    match power_system_total(only_cpu.clone()) {
+        .Some(v) => assert v == 8.0
+        .None => assert false
+    }
+    let none = test_power_reading(Option<f32>.None, Option<f32>.None, Option<f32>.None, Option<f32>.None)
+    assert power_chip_total(none.clone()) is .None
+    assert power_system_total(none) is .None
+}

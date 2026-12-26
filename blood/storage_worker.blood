@@ -1,0 +1,266 @@
+namespace kitsara
+
+pub enum StorageCmd {
+    Scan { ai_enabled: bool }
+    Cancel
+    Cleanup { scan_id: str, item_ids: Vec<str>, safe_only: bool }
+    RefreshTrash
+    AutoCleanup { now: u64 }
+    Stop
+}
+
+pub struct AutoCleanupEvent {
+    pub ran: bool
+    pub now: u64
+    pub moved: u64
+    pub moved_bytes: u64
+    pub moved_ids: Vec<str>
+    pub message: str
+    pub warnings: Vec<str>
+    pub audit_failed: bool
+    pub trash: TrashSummary
+    pub audit: Vec<AuditEntry>
+}
+
+pub enum StorageEvent {
+    ScanFinished { scan: StorageScan, trash: TrashSummary, audit: Vec<AuditEntry> }
+    CleanupFinished { outcome: CleanupOutcome, next_scan: StorageScan, trash: TrashSummary, audit: Vec<AuditEntry> }
+    CleanupFailed { message: str }
+    TrashRefreshed { trash: TrashSummary, audit: Vec<AuditEntry> }
+    AutoFinished { result: AutoCleanupEvent }
+}
+
+fn worker_home() -> str needs { std.sys.Env } {
+    match std.sys.home_dir() {
+        .Some(h) => h
+        .None => "/"
+    }
+}
+
+fn worker_tmp() -> str needs { std.sys.Env } {
+    std.sys.temp_dir_for(std.path.PathFlavor.Posix)
+}
+
+fn worker_new_scan_id() -> str {
+    let ns = std.perf.now_ns()
+    "scan-${ns}"
+}
+
+fn worker_publish(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, next: ScanProgress) {
+    let _ = std.sync.Shared.with_mutex<ScanProgress, ()>(prog, |mut p: ScanProgress| -> () {
+        p = next.clone()
+    })
+}
+
+fn worker_scan_totals(scan: StorageScan) -> (u64, u64) {
+    let count = scan.safe_items.len() + scan.review_items.len() + scan.protected_items.len() + scan.large_items.len()
+    let bytes = scan.safe_bytes.saturating_add(scan.review_bytes).saturating_add(scan.protected_bytes).saturating_add(scan.large_bytes)
+    (count, bytes)
+}
+
+fn worker_publish_scan_phase(prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>, scan: StorageScan, phase: str, current: Option<str>) {
+    let (count, bytes) = worker_scan_totals(scan.clone())
+    let progress = ScanProgress {
+        scan_id: scan.scan_id.clone(),
+        phase: phase.clone(),
+        scanned_items: count,
+        scanned_bytes: bytes,
+        safe_bytes: scan.safe_bytes,
+        review_bytes: scan.review_bytes,
+        current_path: current.clone(),
+    }
+    worker_publish(prog, progress)
+}
+
+fn worker_trash(now: u64) -> (TrashSummary, Vec<AuditEntry>) needs { std.sys.Fs, std.sys.Env, Platform } {
+    let audit = audit_load()
+    let home = worker_home()
+    let trash = list_trash(trash_dir(home), audit.clone(), now)
+    (trash, audit)
+}
+
+fn worker_scan(
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    cancel: std.sync.Atomic<u64>,
+    ai_enabled: bool,
+) -> StorageScan needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Platform } {
+    let now = now_seconds()
+    worker_publish(prog, empty_scan_progress())
+    let home = worker_home()
+    let tmpdir = worker_tmp()
+    let scan_id = worker_new_scan_id()
+    let access = access_load()
+    let (scan, next_access) = scan_with_access(scan_id, home, tmpdir, now, true, true, true, cancel, prog, access)
+    let _ = access_save(next_access)
+    if !is_cancelled_scan(scan.clone()) {
+        if std.os.target() is .MacOs {
+            worker_publish_scan_phase(prog, scan.clone(), "APFS snapshots".clone(), Option<str>.None)
+            scan.snapshots = list_snapshots()
+        }
+        if ai_enabled {
+            worker_publish_scan_phase(prog, scan.clone(), "Explanations".clone(), Option<str>.Some("Explaining items with on-device AI".clone()))
+            let status = ai_enrich(mut scan, true, now)
+            scan.ai = status
+        }
+    }
+    if !ai_enabled {
+        scan.ai = rules_only_ai(Option<str>.Some("AI explanations are off.".clone()))
+    }
+    cancel.store(0u64, std.sync.Ordering.Relaxed)
+    scan
+}
+
+fn worker_update_last_scan(last_scan: Option<StorageScan>, moved_ids: Vec<str>) -> Option<StorageScan> {
+    if moved_ids.is_empty() { return last_scan.clone() }
+    match last_scan.clone() {
+        .Some(scan) => Option<StorageScan>.Some(without_moved(scan, moved_ids.clone()))
+        .None => Option<StorageScan>.None
+    }
+}
+
+fn worker_moved_ids(before: StorageScan, after: StorageScan) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in before.items.view_of() {
+        let still_there = false
+        for remaining in after.items.view_of() {
+            if remaining.id == item.id { still_there = true }
+        }
+        if !still_there { out.push(item.id.clone()) }
+    }
+    out
+}
+
+fn worker_auto_run(
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    cancel: std.sync.Atomic<u64>,
+    now: u64,
+) -> AutoCleanupEvent needs { std.sys.Fs, std.sys.Env, Platform } {
+    worker_publish(prog, empty_scan_progress())
+    let home = worker_home()
+    let tmpdir = worker_tmp()
+    let scan_id = worker_new_scan_id()
+    let access = access_load()
+    let (fresh, next_access) = scan_with_access(scan_id.clone(), home.clone(), tmpdir.clone(), now, true, true, true, cancel, prog, access)
+    let _ = access_save(next_access)
+    if is_cancelled_scan(fresh.clone()) {
+        let (trash, audit) = worker_trash(now)
+        cancel.store(0u64, std.sync.Ordering.Relaxed)
+        return AutoCleanupEvent {
+            ran: false,
+            now,
+            moved: 0u64,
+            moved_bytes: 0u64,
+            moved_ids: [],
+            message: "".clone(),
+            warnings: [],
+            audit_failed: false,
+            trash,
+            audit,
+        }
+    }
+    let request = CleanupRequest { scan_id: scan_id.clone(), item_ids: [], safe_only: true }
+    let (outcome, next_scan) = clean_system_request_with_cancel(fresh.clone(), request, home, tmpdir, now, cancel)
+    let moved_ids = worker_moved_ids(fresh, next_scan)
+    let (trash, audit) = worker_trash(now)
+    let message = auto_cleanup_summary(outcome.moved, outcome.moved_bytes)
+    let warnings = outcome.warnings.clone()
+    let audit_failed = outcome.audit_failed
+    cancel.store(0u64, std.sync.Ordering.Relaxed)
+    AutoCleanupEvent {
+        ran: true,
+        now,
+        moved: outcome.moved,
+        moved_bytes: outcome.moved_bytes,
+        moved_ids,
+        message,
+        warnings,
+        audit_failed,
+        trash,
+        audit,
+    }
+}
+
+pub fn storage_worker_loop(
+    cmd_ch: std.sync.Channel<StorageCmd>,
+    ev_ch: std.sync.Channel<StorageEvent>,
+    prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
+    cancel: std.sync.Atomic<u64>,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Platform } {
+    let last_scan: Option<StorageScan> = Option<StorageScan>.None
+    let running = true
+    while running {
+        let received = cmd_ch.recv_timeout(200_000_000u64)
+        match received {
+            .Ok { value } => {
+                match value {
+                    .Scan { ai_enabled } => {
+                        let scan = worker_scan(prog, cancel, ai_enabled)
+                        if !is_cancelled_scan(scan.clone()) {
+                            last_scan = Option<StorageScan>.Some(scan.clone())
+                        }
+                        let now = now_seconds()
+                        let (trash, audit) = worker_trash(now)
+                        let _ = ev_ch.try_send(move StorageEvent.ScanFinished { scan, trash, audit })
+                    }
+                    .Cancel => {
+                        // The UI flips the shared cancel flag directly while a scan is
+                        // running. By the time the worker dequeues Cancel, the scan is
+                        // already over, so setting the flag here would cancel the next one.
+                    }
+                    .Cleanup { scan_id, item_ids, safe_only } => {
+                        match last_scan.clone() {
+                            .None => {
+                                let _ = ev_ch.try_send(move StorageEvent.CleanupFailed { message: "Run a scan first.".clone() })
+                            }
+                            .Some(scan) => {
+                                if scan.scan_id != scan_id {
+                                    let _ = ev_ch.try_send(move StorageEvent.CleanupFailed { message: "This cleanup does not match the current scan. Run a new scan.".clone() })
+                                } else {
+                                    let request = CleanupRequest { scan_id: scan.scan_id.clone(), item_ids: item_ids.clone(), safe_only }
+                                    let now = now_seconds()
+                                    let home = worker_home()
+                                    let tmpdir = worker_tmp()
+                                    let (outcome, next_scan) = clean_system_request_with_cancel(scan, request, home, tmpdir, now, cancel)
+                                    cancel.store(0u64, std.sync.Ordering.Relaxed)
+                                    if outcome.error != "" {
+                                        let _ = ev_ch.try_send(move StorageEvent.CleanupFailed { message: outcome.error.clone() })
+                                    } else {
+                                        last_scan = Option<StorageScan>.Some(next_scan.clone())
+                                        let (trash, audit) = worker_trash(now)
+                                        if !trash.available {
+                                            outcome.warnings.push("In Trash is unavailable right now.".clone())
+                                        }
+                                        let _ = ev_ch.try_send(move StorageEvent.CleanupFinished { outcome, next_scan, trash, audit })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .RefreshTrash => {
+                        let now = now_seconds()
+                        let (trash, audit) = worker_trash(now)
+                        let _ = ev_ch.try_send(move StorageEvent.TrashRefreshed { trash, audit })
+                    }
+                    .AutoCleanup { now } => {
+                        let result = worker_auto_run(prog, cancel, now)
+                        if result.moved > 0u64 {
+                            last_scan = worker_update_last_scan(last_scan.clone(), result.moved_ids.clone())
+                        }
+                        let _ = ev_ch.try_send(move StorageEvent.AutoFinished { result })
+                    }
+                    .Stop => {
+                        running = false
+                    }
+                }
+            }
+            .Err { error } => {
+                match error {
+                    .Timeout => {}
+                    .Closed => {
+                        running = false
+                    }
+                }
+            }
+        }
+    }
+}

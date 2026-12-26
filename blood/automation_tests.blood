@@ -1,0 +1,188 @@
+namespace kitsara
+
+test "snapshots parser keeps only Time Machine local snapshots once" {
+    let text = "Snapshots for disk /:\ncom.apple.TimeMachine.2026-12-20-093015.local\ncom.apple.TimeMachine.2026-12-20-093015.local\ncom.apple.TimeMachine.2026-12-21-101500.local\ncom.apple.foo.1.local\n"
+    let snaps = parse_snapshots(text.clone())
+    assert snaps.len() == 2u64
+    assert snaps[0u64].name == "com.apple.TimeMachine.2026-12-20-093015.local"
+    match snaps[0u64].date {
+        .Some(d) => assert d == "2026.12.20"
+        .None => assert false
+    }
+    match snaps[1u64].date {
+        .Some(d) => assert d == "2026.12.21"
+        .None => assert false
+    }
+    assert parse_snapshots("Snapshots for disk /:\n".clone()).is_empty()
+}
+
+test "audit encodes, decodes and matches Trash entries" {
+    let first = audit_moved("scan-1".clone(), "/Users/ana/Library/Caches/foo".clone(), "/Users/ana/.Trash/foo".clone(), 4096u64, 1000u64, 1u64)
+    let second = audit_moved("scan-1".clone(), "/Users/ana/Library/Logs/bar".clone(), "/Users/ana/.Trash/bar".clone(), 2048u64, 1000u64, 2u64)
+    assert first.auditId.len > 0u64
+    assert first.auditId != second.auditId
+    let text = audit_encode([first.clone(), second.clone()])
+    let parsed = parse_audit("garbage line\n${text}")
+    assert parsed.len() == 2u64
+    assert parsed[0u64].path == first.path
+    assert parsed[1u64].sizeBytes == 2048u64
+    let matched = match_audit(parsed.clone(), "/Users/ana/.Trash/bar".clone())
+    match matched {
+        .Some(id) => assert id == second.auditId
+        .None => assert false
+    }
+    assert match_audit(parsed.clone(), "/Users/ana/.Trash/other".clone()) is .None
+    let identified = audit_moved_file(
+        "s".clone(), "/p/old".clone(), "/Users/ana/.Trash/reused".clone(), 10u64, 1u64, 1u64, 77u64, 5u64,
+        "cache.third_party".clone(), "App caches".clone(), "third-party app cache".clone(),
+    )
+    assert identified.ruleId == "cache.third_party"
+    assert identified.category == "App caches"
+    assert identified.reason == "third-party app cache"
+    let decoded = parse_audit(audit_encode([identified.clone()]))
+    assert decoded.len() == 1u64
+    assert decoded[0u64].ruleId == "cache.third_party"
+    assert decoded[0u64].category == "App caches"
+    assert decoded[0u64].reason == "third-party app cache"
+    assert match_audit_file([identified.clone()], "/Users/ana/.Trash/reused".clone(), 77u64, 5u64) is .Some(_)
+    assert match_audit_file([identified.clone()], "/Users/ana/.Trash/reused".clone(), 99u64, 5u64) is .None
+    assert match_audit_file([first.clone()], "/Users/ana/.Trash/foo".clone(), 123u64, 9u64) is .Some(_)
+}
+
+test "audit trims to the newest entries" {
+    let many: Vec<AuditEntry> = []
+    let i = 0u64
+    while i < AUDIT_MAX_ENTRIES + 10u64 {
+        many.push(audit_moved("s".clone(), "/p/${i}".clone(), "/t/${i}".clone(), i, i, i))
+        i += 1u64
+    }
+    let trimmed = trim_audit([], many)
+    assert trimmed.len() == AUDIT_MAX_ENTRIES
+    assert trimmed[0u64].path == "/p/10"
+    let extra: Vec<AuditEntry> = []
+    extra.push(audit_moved("s".clone(), "/last".clone(), "/t/last".clone(), 1u64, 1u64, 1u64))
+    let again = trim_audit(trimmed.clone(), extra)
+    assert again.len() == AUDIT_MAX_ENTRIES
+    assert again[AUDIT_MAX_ENTRIES - 1u64].path == "/last"
+}
+
+test "automatic cleanup is weekly and off by default" {
+    let settings = settings_default()
+    assert !auto_cleanup_due(settings, 10000u64)
+    let mut_settings = settings
+    mut_settings.automatic_cleanup = true
+    assert auto_cleanup_due(mut_settings, 10000u64)
+    mut_settings.last_automatic_run = Option<u64>.Some(10000u64)
+    assert !auto_cleanup_due(mut_settings, 10000u64 + WEEK_SECS - 1u64)
+    assert auto_cleanup_due(mut_settings, 10000u64 + WEEK_SECS)
+    assert !auto_cleanup_due(mut_settings, 1u64)
+}
+
+test "auto cleanup message counts items" {
+    assert auto_cleanup_summary(0u64, 0u64) == ""
+    assert auto_cleanup_summary(1u64, 1048576u64) == "Moved 1 item (1 MB) to Trash. Empty the Trash to free space."
+    assert auto_cleanup_summary(2u64, 2097152u64) == "Moved 2 items (2 MB) to Trash. Empty the Trash to free space."
+}
+
+test "audit append keeps existing lines and trims raw history" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/audit.jsonl".clone(), b"garbage line\n")?
+        let first = audit_moved("s".clone(), "/p/a".clone(), "/t/a".clone(), 10u64, 20u64, 1u64)
+        assert audit_append_to("/audit.jsonl".clone(), [first.clone()])
+        let text = std.sys.Fs.read_text("/audit.jsonl".clone())?
+        assert text.starts_with("garbage line\n")
+        let parsed = parse_audit(text)
+        assert parsed.len() == 1u64 && parsed[0u64].path == "/p/a"
+        let many = ""
+        let i = 0u64
+        while i < AUDIT_MAX_ENTRIES + 5u64 {
+            many.push("garbage ${i}\n")
+            i += 1u64
+        }
+        let (trimmed, over) = audit_trim_text(many)
+        assert over
+        let kept = std.text.split(trimmed, "\n")
+        let count: u64 = 0u64
+        for line in kept.view_of() { if std.text.trim(line.clone()) != "" { count += 1u64 } }
+        assert count == AUDIT_MAX_ENTRIES
+        assert trimmed.starts_with("garbage 5\n")
+    }
+}
+
+test "audit append separates an unfinished trailing line" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/tail.jsonl".clone(), b"{\"truncated\":")?
+        let entry = audit_moved("s".clone(), "/p/a".clone(), "/t/a".clone(), 10u64, 20u64, 1u64)
+        assert audit_append_to("/tail.jsonl".clone(), [entry])
+        let text = std.sys.Fs.read_text("/tail.jsonl".clone())?
+        assert text.starts_with("{\"truncated\":\n")
+        let parsed = parse_audit(text)
+        assert parsed.len() == 1u64 && parsed[0u64].path == "/p/a"
+    }
+}
+
+test "audit reads legacy Tauri cleanup log entries" {
+    let line = "{\"auditId\":\"legacy-1\",\"timestamp\":123,\"originalPath\":\"/Users/ana/.cache/foo\",\"trashPath\":\"/Users/ana/.Trash/foo\",\"sizeBytes\":42,\"ruleId\":\"cache.third_party\",\"category\":\"App caches\",\"reason\":\"cache\",\"result\":\"moved\",\"error\":null}"
+    let parsed = parse_audit(line)
+    assert parsed.len() == 1u64
+    assert parsed[0u64].auditId == "legacy-1"
+    assert parsed[0u64].path == "/Users/ana/.cache/foo"
+    assert parsed[0u64].trashPath == "/Users/ana/.Trash/foo"
+    assert parsed[0u64].sizeBytes == 42u64
+    assert parsed[0u64].at == 123u64
+    assert parsed[0u64].result == "moved"
+    assert parsed[0u64].error == ""
+}
+
+test "auto cleanup notice includes warnings and audit failures" {
+    let base = "Moved 1 item (1 MB) to Trash. Empty the Trash to free space."
+    let combined = auto_cleanup_notice(base, ["Audit log write failed.".clone(), "1 item(s) were left in place.".clone(), "Moved items stay in the Trash until you empty it.".clone()], 1u64, true)
+    assert combined == "Moved 1 item (1 MB) to Trash. Empty the Trash to free space. Audit log write failed. 1 item(s) were left in place."
+    assert auto_cleanup_notice("".clone(), ["No eligible items selected.".clone()], 0u64, false) == "No eligible items selected."
+    assert auto_cleanup_notice("".clone(), [], 0u64, true) == "Audit log write failed."
+    assert auto_cleanup_notice(base.clone(), [], 1u64, true) == "Moved 1 item (1 MB) to Trash. Empty the Trash to free space. Audit log write failed."
+    assert !auto_cleanup_should_notify("".clone(), 0u64, false)
+    assert !auto_cleanup_should_notify("No eligible items selected.".clone(), 0u64, false)
+    assert auto_cleanup_should_notify(base, 1u64, true)
+    assert auto_cleanup_should_notify("Cleanup cancelled; remaining items were left in place.".clone(), 0u64, false)
+}
+
+test "auto cleanup event keeps cleanup warnings" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess } {
+        std.sys.Env.Test.set("HOME", "/home/empty")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/empty/.local/share")
+        let prog: std.sync.Shared<std.sync.Mutex<ScanProgress>> = std.sync.Shared.new_mutex<ScanProgress>(empty_scan_progress())
+        let cancel = std.sync.Atomic.new<u64>(0u64)
+        let result = worker_auto_run(prog, cancel, 2000000000u64)
+        assert result.ran
+        assert result.moved == 0u64
+        let found = false
+        for warning in result.warnings.view_of() {
+            if warning == "No eligible items selected." { found = true }
+        }
+        assert found
+        let notice = auto_cleanup_notice(result.message.clone(), result.warnings.clone(), result.moved, result.audit_failed)
+        assert notice == "No eligible items selected."
+        assert cancel.load(std.sync.Ordering.Relaxed) == 0u64
+        std.sync.Shared.release_mutex<ScanProgress>(move prog)
+    }
+}
+
+test "app directories reject relative XDG paths" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "relative/config")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "relative/data")
+        if std.os.target() is .MacOs {
+            assert app_support_dir() == "/home/test/Library/Application Support/br.com.claudio.kitsara"
+            assert app_data_dir() == "/home/test/Library/Application Support/br.com.claudio.kitsara"
+        } else {
+            assert app_support_dir() == "/home/test/.config/br.com.claudio.kitsara"
+            assert app_data_dir() == "/home/test/.local/share/br.com.claudio.kitsara"
+            std.sys.Env.Test.set("XDG_CONFIG_HOME", "/tmp/xdg-config")
+            std.sys.Env.Test.set("XDG_DATA_HOME", "/tmp/xdg-data")
+            assert app_support_dir() == "/tmp/xdg-config/br.com.claudio.kitsara"
+            assert app_data_dir() == "/tmp/xdg-data/br.com.claudio.kitsara"
+        }
+    }
+}

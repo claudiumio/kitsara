@@ -1,0 +1,120 @@
+namespace kitsara
+
+/// Thermal thresholds (°C), matching the Rust backend. Apple Silicon idles around 40–60 °C
+/// and throttles before ~100–105 °C.
+pub const ATENCAO_C: f32 = 80.0
+pub const QUENTE_C: f32 = 90.0
+pub const CRITICO_C: f32 = 100.0
+pub const HYSTERESIS_C: f32 = 1.5
+pub const PRESSURE_FLOOR_C: f32 = 70.0
+
+@derive(Copy, Eq) pub enum ThermalPressure { Nominal, Moderate, Heavy, Trapping, Sleeping, Unknown }
+
+@derive(Copy, Eq) pub enum ThermalStatus { Normal, Atencao, Quente, Critico }
+
+pub fn ThermalPressure.from_level(level: i32) -> ThermalPressure {
+    match level {
+        0i32 => .Nominal
+        1i32 => .Moderate
+        2i32 => .Heavy
+        3i32 => .Trapping
+        4i32 => .Sleeping
+        _ => .Unknown
+    }
+}
+
+pub fn ThermalPressure.label(p: ThermalPressure) -> str {
+    match p {
+        .Nominal => "Nominal"
+        .Moderate => "Moderate"
+        .Heavy => "High"
+        .Trapping => "Critical"
+        .Sleeping => "Sleeping"
+        .Unknown => "Unavailable"
+    }
+}
+
+pub fn ThermalStatus.from_temp(temp_c: f32) -> ThermalStatus {
+    if !std.f32.is_finite(temp_c) { return .Normal }
+    if temp_c >= CRITICO_C { return .Critico }
+    if temp_c >= QUENTE_C { return .Quente }
+    if temp_c >= ATENCAO_C { return .Atencao }
+    .Normal
+}
+
+pub fn ThermalStatus.from_pressure(pressure: ThermalPressure) -> ThermalStatus {
+    match pressure {
+        .Moderate => .Atencao
+        .Heavy => .Quente
+        .Trapping => .Critico
+        _ => .Normal
+    }
+}
+
+pub fn ThermalStatus.rank(s: ThermalStatus) -> u8 {
+    match s {
+        .Normal => 0u8
+        .Atencao => 1u8
+        .Quente => 2u8
+        .Critico => 3u8
+    }
+}
+
+priv fn max_status(a: ThermalStatus, b: ThermalStatus) -> ThermalStatus {
+    if a.rank() >= b.rank() { a } else { b }
+}
+
+priv fn lower_edge(s: ThermalStatus) -> f32 {
+    match s {
+        .Normal => 0.0
+        .Atencao => ATENCAO_C
+        .Quente => QUENTE_C
+        .Critico => CRITICO_C
+    }
+}
+
+priv fn previous_level(s: ThermalStatus) -> ThermalStatus {
+    match s {
+        .Normal => .Normal
+        .Atencao => .Normal
+        .Quente => .Atencao
+        .Critico => .Quente
+    }
+}
+
+/// Rising heat raises the status at once; coming down needs the temperature clearly below the
+/// boundary, so the badge and the menu bar do not flicker around 80, 90 or 100 °C.
+pub fn ThermalStatus.classify(previous: ThermalStatus, temp_c: Option<f32>, pressure: ThermalPressure) -> ThermalStatus {
+    let temp = match temp_c {
+        .Some(t) => t
+        .None => return .Normal
+    }
+    if !std.f32.is_finite(temp) { return .Normal }
+    let level = previous
+    level = max_status(level, ThermalStatus.from_temp(temp))
+    while level.rank() > 0u8 && temp < lower_edge(level) - HYSTERESIS_C {
+        level = previous_level(level)
+    }
+    if temp >= PRESSURE_FLOOR_C {
+        level = max_status(level, ThermalStatus.from_pressure(pressure))
+    }
+    level
+}
+
+pub fn ThermalStatus.label(s: ThermalStatus) -> str {
+    match s {
+        .Normal => "Normal"
+        .Atencao => "Warm"
+        .Quente => "Hot"
+        .Critico => "Critical"
+    }
+}
+
+pub fn ThermalStatus.advice(s: ThermalStatus) -> str {
+    match s {
+        .Normal => "Safe range. Nothing to do right now."
+        .Atencao => "Warming up. If it keeps climbing, quit apps you aren't using."
+        .Quente => "Near the limit. Your Mac may slow down to protect itself."
+        .Critico => "Too hot. Quit the heaviest apps and let your Mac cool down."
+    }
+}

@@ -1,0 +1,1045 @@
+namespace kitsara
+
+priv layer Fs.FailMakeDir: std.sys.Fs needs { std.sys.Fs } {
+    fn make_dir_all(path: str) fails { std.sys.IoError } {
+        let _ = std.sys.Fs.make_dir_all(path)?
+        fail std.sys.io(std.sys.IoKind.Other { code: 13 }, path)
+    }
+    ..
+}
+
+fn storage_test_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+fn storage_test_item(id: str, size_bytes: u64, risk: Risk, large: bool, selectable: bool) -> StorageItem {
+    StorageItem {
+        id: id.clone(),
+        path: id.clone(),
+        display_path: id.clone(),
+        name: id.clone(),
+        kind: "item".clone(),
+        size_bytes,
+        modified_at: 1u64,
+        rule_id: "rule.test".clone(),
+        category: "Tests".clone(),
+        risk,
+        owner: Option<str>.None,
+        reason: "fixture".clone(),
+        large,
+        selectable,
+    }
+}
+
+fn storage_test_scan_with(scan_id: str, items: Vec<StorageItem>) -> StorageScan {
+    StorageScan {
+        scan_id: scan_id.clone(),
+        scanned_at: 1u64,
+        duration_ms: 0u64,
+        disk_total: 0u64,
+        disk_free: 0u64,
+        items: items.clone(),
+        safe_bytes: 0u64,
+        review_bytes: 0u64,
+        protected_bytes: 0u64,
+        large_bytes: 0u64,
+        warnings: [],
+    }
+}
+
+test "classify_kind covers cache, developer, backup, installer and protected rules" {
+    let homebrew = classify_kind(.Homebrew, 0u64)
+    match homebrew {
+        .Some(r) => { assert r.id == "cache.homebrew"; assert r.risk is .Safe }
+        .None => assert false
+    }
+    let apple = classify_kind(.AppleCache, 0u64)
+    match apple {
+        .Some(r) => { assert r.id == "cache.apple"; assert r.risk is .Review }
+        .None => assert false
+    }
+    let build = classify_kind(.BuildCache, 0u64)
+    match build {
+        .Some(r) => { assert r.id == "cache.build"; assert r.risk is .Review }
+        .None => assert false
+    }
+    let model = classify_kind(.ModelCache, 0u64)
+    match model {
+        .Some(r) => { assert r.id == "cache.model"; assert r.category == "AI models"; assert r.risk is .Review }
+        .None => assert false
+    }
+    let pkg = classify_kind(.PackageCache, 0u64)
+    match pkg {
+        .Some(r) => { assert r.id == "cache.package"; assert r.risk is .Review }
+        .None => assert false
+    }
+    let log = classify_kind(.UserLog, 0u64)
+    match log {
+        .Some(r) => { assert r.id == "logs.user"; assert r.risk is .Safe }
+        .None => assert false
+    }
+    let derived = classify_kind(.XcodeDerived, 0u64)
+    match derived {
+        .Some(r) => { assert r.id == "dev.xcode"; assert r.risk is .Safe }
+        .None => assert false
+    }
+    let simcache = classify_kind(.SimulatorCaches, 0u64)
+    match simcache {
+        .Some(r) => { assert r.id == "dev.xcode"; assert r.risk is .Safe }
+        .None => assert false
+    }
+    let archives = classify_kind(.XcodeArchives, 0u64)
+    match archives {
+        .Some(r) => { assert r.id == "dev.xcode.archives"; assert r.risk is .Review }
+        .None => assert false
+    }
+    let device = classify_kind(.XcodeDeviceSupport, 0u64)
+    match device {
+        .Some(r) => { assert r.id == "dev.xcode.device_support"; assert r.risk is .Review }
+        .None => assert false
+    }
+    let simdevice = classify_kind(.SimulatorDevices, 0u64)
+    match simdevice {
+        .Some(r) => { assert r.id == "dev.simulator.devices"; assert r.risk is .Review }
+        .None => assert false
+    }
+    let backup = classify_kind(.IosBackup, 0u64)
+    match backup {
+        .Some(r) => { assert r.id == "backup.ios"; assert r.risk is .Review }
+        .None => assert false
+    }
+    let installer = classify_kind(.Installer, 0u64)
+    match installer {
+        .Some(r) => { assert r.id == "downloads.installer"; assert r.risk is .Review }
+        .None => assert false
+    }
+    let project = classify_kind(.ProjectArtifact, 0u64)
+    match project {
+        .Some(r) => { assert r.id == "dev.project_artifact"; assert r.risk is .Review }
+        .None => assert false
+    }
+    let large = classify_kind(.LargeFile, 0u64)
+    match large {
+        .Some(r) => { assert r.id == "large.file"; assert r.risk is .Review }
+        .None => assert false
+    }
+    let app = classify_kind(.InstalledApp, 0u64)
+    match app {
+        .Some(r) => { assert r.id == "apps.installed"; assert r.risk is .Protected }
+        .None => assert false
+    }
+    let personal = classify_kind(.ProtectedArea, 0u64)
+    match personal {
+        .Some(r) => { assert r.id == "protected.user"; assert r.risk is .Protected }
+        .None => assert false
+    }
+}
+
+test "protected paths cover system roots and private home areas" {
+    let home = "/home/ana".clone()
+    let tmp = "/tmp".clone()
+    assert is_protected("/usr/local/bin/tool".clone(), home.clone(), tmp.clone())
+    assert is_protected("/etc/hosts".clone(), home.clone(), tmp.clone())
+    assert is_protected("/var/lib/postgres/data".clone(), home.clone(), tmp.clone())
+    assert !is_protected("/var/tmp/cache-entry".clone(), home.clone(), tmp.clone())
+    assert !is_protected("/tmp/entry".clone(), home.clone(), tmp.clone())
+    assert is_protected("/home/ana".clone(), home.clone(), tmp.clone())
+    assert is_protected("/home/ana/.ssh/id_rsa".clone(), home.clone(), tmp.clone())
+    assert is_protected("/home/ana/.config/kitsara".clone(), home.clone(), tmp.clone())
+    assert is_protected("/home/ana/.gnupg/secring.gpg".clone(), home.clone(), tmp.clone())
+    assert is_protected("/home/ana/.local/share/keyrings/login".clone(), home.clone(), tmp.clone())
+    assert is_protected("/home/ana/.local/share/Trash/files/item".clone(), home.clone(), tmp.clone())
+    assert is_protected("/home/ana/Documents/notes.txt".clone(), home.clone(), tmp.clone())
+    assert !is_protected("/home/ana/.cache/com.tool".clone(), home.clone(), tmp.clone())
+    assert !is_protected("/home/ana/.local/share/app/data".clone(), home.clone(), tmp.clone())
+    assert !is_protected("/home/ana/code/app/node_modules".clone(), home.clone(), tmp.clone())
+}
+
+test "path validation accepts caches, logs, installers and exact targets only" {
+    provide { std.sys.MemFs } {
+        let home = "/home/ana".clone()
+        let tmp = "/tmp".clone()
+        std.sys.Fs.make_dir_all("/home/ana/.cache".clone())?
+        std.sys.Fs.write("/home/ana/.cache/com.tool".clone(), b"1234")?
+        assert validate_clean_path("/home/ana/.cache/com.tool".clone(), home.clone(), tmp.clone())
+        assert !validate_clean_path("/home/ana/.cache".clone(), home.clone(), tmp.clone())
+        assert !validate_clean_path("/home/ana/.cache/missing".clone(), home.clone(), tmp.clone())
+        assert !validate_clean_path("/home/ana/notes.txt".clone(), home.clone(), tmp.clone())
+        assert !validate_clean_path("relative/path".clone(), home.clone(), tmp.clone())
+        assert !validate_clean_path("/home/ana/.cache/../../Documents/a".clone(), home.clone(), tmp.clone())
+        assert !validate_clean_path("/home/ana/.cache/bad\u{0007}name".clone(), home.clone(), tmp.clone())
+
+        std.sys.Fs.make_dir_all("/home/ana/.local/state/app".clone())?
+        std.sys.Fs.write("/home/ana/.local/state/app/run.log".clone(), b"log")?
+        std.sys.Fs.write("/home/ana/.local/state/app/settings.json".clone(), b"{}")?
+        assert validate_clean_path("/home/ana/.local/state/app/run.log".clone(), home.clone(), tmp.clone())
+        assert !validate_clean_path("/home/ana/.local/state/app/settings.json".clone(), home.clone(), tmp.clone())
+        std.sys.Fs.make_dir_all("/home/ana/.local/share/pkg".clone())?
+        std.sys.Fs.write("/home/ana/.local/share/pkg/app.log".clone(), b"log")?
+        assert validate_clean_path("/home/ana/.local/share/pkg/app.log".clone(), home.clone(), tmp.clone())
+        assert !validate_clean_path("/home/ana/.local/share/pkg".clone(), home.clone(), tmp.clone())
+
+        std.sys.Fs.make_dir_all("/home/ana/Downloads".clone())?
+        std.sys.Fs.write("/home/ana/Downloads/App.dmg".clone(), b"dmg")?
+        assert validate_clean_path("/home/ana/Downloads/App.dmg".clone(), home.clone(), tmp.clone())
+        assert !validate_clean_path("/home/ana/Downloads".clone(), home.clone(), tmp.clone())
+
+        std.sys.Fs.make_dir_all("/home/ana/.npm/_cacache".clone())?
+        assert validate_clean_path("/home/ana/.npm/_cacache".clone(), home.clone(), tmp.clone())
+        assert !validate_clean_path("/home/ana/.npm".clone(), home.clone(), tmp.clone())
+        std.sys.Fs.make_dir_all("/home/ana/.npm/_cacache/index".clone())?
+        assert !validate_clean_path("/home/ana/.npm/_cacache/index".clone(), home.clone(), tmp.clone())
+    }
+}
+
+test "project artifact validation needs manifest owner and directory shape" {
+    provide { std.sys.MemFs } {
+        let home = "/home/ana".clone()
+        let tmp = "/tmp".clone()
+        std.sys.Fs.make_dir_all("/home/ana/code/web/node_modules".clone())?
+        assert !validate_clean_path("/home/ana/code/web/node_modules".clone(), home.clone(), tmp.clone())
+        std.sys.Fs.write("/home/ana/code/web/package.json".clone(), b"{}")?
+        assert validate_clean_path("/home/ana/code/web/node_modules".clone(), home.clone(), tmp.clone())
+
+        std.sys.Fs.make_dir_all("/home/ana/code/web/.next".clone())?
+        assert validate_clean_path("/home/ana/code/web/.next".clone(), home.clone(), tmp.clone())
+        std.sys.Fs.make_dir_all("/home/ana/code/rust/target".clone())?
+        std.sys.Fs.write("/home/ana/code/rust/Cargo.toml".clone(), b"")?
+        assert validate_clean_path("/home/ana/code/rust/target".clone(), home.clone(), tmp.clone())
+        std.sys.Fs.make_dir_all("/home/ana/code/rust/no-manifest/target".clone())?
+        assert !validate_clean_path("/home/ana/code/rust/no-manifest/target".clone(), home.clone(), tmp.clone())
+        std.sys.Fs.make_dir_all("/home/ana/code/swift/.build".clone())?
+        std.sys.Fs.write("/home/ana/code/swift/Package.swift".clone(), b"")?
+        assert validate_clean_path("/home/ana/code/swift/.build".clone(), home.clone(), tmp.clone())
+        std.sys.Fs.make_dir_all("/home/ana/code/ios/Pods".clone())?
+        std.sys.Fs.write("/home/ana/code/ios/Podfile".clone(), b"")?
+        assert validate_clean_path("/home/ana/code/ios/Pods".clone(), home.clone(), tmp.clone())
+
+        std.sys.Fs.make_dir_all("/home/ana/.vscode/ext/ext/node_modules".clone())?
+        std.sys.Fs.write("/home/ana/.vscode/ext/ext/package.json".clone(), b"{}")?
+        assert !validate_clean_path("/home/ana/.vscode/ext/ext/node_modules".clone(), home.clone(), tmp.clone())
+
+        std.sys.Fs.make_dir_all("/home/ana/code/app".clone())?
+        std.sys.Fs.write("/home/ana/code/app/package.json".clone(), b"{}")?
+        std.sys.Fs.write("/home/ana/code/app/node_modules".clone(), b"file")?
+        assert !validate_clean_path("/home/ana/code/app/node_modules".clone(), home.clone(), tmp.clone())
+    }
+}
+
+test "selection helpers count only selectable selected items" {
+    let safe = storage_test_item("/a".clone(), 10u64, .Safe, false, true)
+    let review = storage_test_item("/b".clone(), 20u64, .Review, false, true)
+    let protected = storage_test_item("/c".clone(), 30u64, .Protected, false, false)
+    let large = storage_test_item("/d".clone(), 40u64, .Review, true, false)
+    let items: Vec<StorageItem> = [safe.clone(), review.clone(), protected.clone(), large.clone()]
+    let defaults = default_selection(items.clone())
+    assert defaults.len() == 2u64
+    assert defaults[0u64] == "/a" && defaults[1u64] == "/b"
+    let chosen: Vec<str> = ["/a".clone(), "/c".clone(), "/missing".clone()]
+    assert selected_bytes(items.clone(), chosen.clone()) == 10u64
+    let pruned = prune_selection(items.clone(), chosen.clone())
+    assert pruned.len() == 1u64 && pruned[0u64] == "/a"
+    let added = toggle_plan_selection(items.clone(), pruned.clone(), "/b".clone())
+    assert added.len() == 2u64 && added[0u64] == "/a" && added[1u64] == "/b"
+    let removed = toggle_plan_selection(items.clone(), added, "/a".clone())
+    assert removed.len() == 1u64 && removed[0u64] == "/b"
+    let ignored = toggle_plan_selection(items.clone(), removed.clone(), "/c".clone())
+    assert ignored.len() == 1u64 && ignored[0u64] == "/b"
+    let ignored_missing = toggle_plan_selection(items, ignored.clone(), "/missing".clone())
+    assert ignored_missing.len() == 1u64 && ignored_missing[0u64] == "/b"
+}
+
+test "without_moved prunes only moved ids and preserves other groups" {
+    let safe_a = storage_test_item("/safe/a".clone(), 10u64, .Safe, false, true)
+    let safe_b = storage_test_item("/safe/b".clone(), 20u64, .Safe, false, true)
+    let review_a = storage_test_item("/review/a".clone(), 30u64, .Review, false, true)
+    let protected_a = storage_test_item("/protected/a".clone(), 40u64, .Protected, false, false)
+    let large_a = storage_test_item("/large/a".clone(), 50u64, .Review, true, false)
+    let all: Vec<StorageItem> = [safe_a.clone(), safe_b.clone(), review_a.clone(), protected_a.clone(), large_a.clone()]
+    let scan = StorageScan {
+        scan_id: "scan-1".clone(),
+        scanned_at: 1u64,
+        duration_ms: 0u64,
+        disk_total: 100u64,
+        disk_free: 50u64,
+        items: all.clone(),
+        safe_items: [safe_a.clone(), safe_b.clone()],
+        review_items: [review_a.clone()],
+        protected_items: [protected_a.clone()],
+        large_items: [large_a.clone()],
+        safe_bytes: 30u64,
+        review_bytes: 30u64,
+        protected_bytes: 40u64,
+        large_bytes: 50u64,
+        warnings: [],
+    }
+    let moved: Vec<str> = ["/safe/a".clone(), "/review/a".clone(), "/missing".clone()]
+    let next = without_moved(scan.clone(), moved)
+    assert next.safe_items.len() == 1u64 && next.safe_items[0u64].id == "/safe/b"
+    assert next.safe_bytes == 20u64
+    assert next.review_items.is_empty() && next.review_bytes == 0u64
+    assert next.protected_items.len() == 1u64 && next.protected_bytes == 40u64
+    assert next.large_items.len() == 1u64 && next.large_bytes == 50u64
+    assert next.items.len() == 3u64
+    assert next.scan_id == "scan-1" && next.disk_total == 100u64
+
+    let none = without_moved(scan.clone(), [])
+    assert none.safe_items.len() == 2u64 && none.review_items.len() == 1u64 && none.items.len() == 5u64
+    let everything = without_moved(scan, ["/safe/a".clone(), "/safe/b".clone()])
+    assert everything.safe_items.is_empty() && everything.safe_bytes == 0u64
+    assert everything.review_items.len() == 1u64 && everything.review_bytes == 30u64
+    assert everything.protected_items.len() == 1u64
+    assert everything.large_items.len() == 1u64
+}
+
+test "cleanup warnings hide the trash reminder only when items moved" {
+    let warnings: Vec<str> = [
+        "Moved items stay in the Trash until you empty it.".clone(),
+        "Audit log write failed.".clone(),
+        "1 item(s) were left in place.".clone(),
+    ]
+    let outcome = CleanupOutcome {
+        moved: 1u64, moved_bytes: 8u64, failed: 0u64, audit_failed: false,
+        message: "Moved 1 item(s) to the Trash · 8 B".clone(),
+        warnings: warnings.clone(), error: "",
+    }
+    let filtered = cleanup_warnings(outcome)
+    assert filtered.len() == 2u64
+    assert filtered[0u64] == "Audit log write failed."
+    assert filtered[1u64] == "1 item(s) were left in place."
+    let none = CleanupOutcome {
+        moved: 0u64, moved_bytes: 0u64, failed: 1u64, audit_failed: false,
+        message: "1 item(s) were left in place.".clone(),
+        warnings, error: "",
+    }
+    assert cleanup_warnings(none).len() == 3u64
+}
+
+test "cancelled scans are detected and never replace the previous scan" {
+    let original = storage_test_scan_with("scan-good".clone(), [])
+    let cancelled = StorageScan {
+        scan_id: "scan-cancel".clone(),
+        scanned_at: 2u64,
+        duration_ms: 0u64,
+        disk_total: 0u64,
+        disk_free: 0u64,
+        items: [],
+        safe_bytes: 0u64,
+        review_bytes: 0u64,
+        protected_bytes: 0u64,
+        large_bytes: 0u64,
+        warnings: ["Scan cancelled.".clone()],
+    }
+    assert is_cancelled_scan(cancelled.clone())
+    assert !is_cancelled_scan(original.clone())
+    match apply_finished_scan(Option<StorageScan>.Some(original.clone()), cancelled.clone()) {
+        .Some(scan) => assert scan.scan_id == "scan-good"
+        .None => assert false
+    }
+    assert apply_finished_scan(Option<StorageScan>.None, cancelled.clone()) is .None
+    let fresh = storage_test_scan_with("scan-new".clone(), [])
+    match apply_finished_scan(Option<StorageScan>.Some(original), fresh.clone()) {
+        .Some(scan) => assert scan.scan_id == "scan-new"
+        .None => assert false
+    }
+}
+
+test "clean_system_request guards mismatch and empty candidates without touching disk" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/ana")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/ana/.local/share")
+        let safe = storage_test_item("/home/ana/.cache/tool".clone(), 10u64, .Safe, false, true)
+        let review = storage_test_item("/home/ana/Downloads/App.dmg".clone(), 20u64, .Review, false, true)
+        let scan = StorageScan {
+            scan_id: "scan-1".clone(),
+            scanned_at: 1u64,
+            duration_ms: 0u64,
+            disk_total: 0u64,
+            disk_free: 0u64,
+            items: [safe.clone(), review.clone()],
+            safe_items: [safe.clone()],
+            review_items: [review.clone()],
+            safe_bytes: 10u64,
+            review_bytes: 20u64,
+            protected_bytes: 0u64,
+            large_bytes: 0u64,
+            warnings: [],
+        }
+        let mismatch = CleanupRequest { scan_id: "other".clone(), item_ids: [], safe_only: false }
+        let (m_out, m_next) = clean_system_request(scan.clone(), mismatch, "/home/ana".clone(), "/tmp".clone(), 100u64)
+        assert m_out.error == "This cleanup does not match the current scan. Run a new scan."
+        assert m_out.moved == 0u64 && m_out.failed == 0u64
+        assert m_next.scan_id == "scan-1" && m_next.items.len() == 2u64
+
+        let missing_id = CleanupRequest { scan_id: "scan-1".clone(), item_ids: ["/not/selected".clone()], safe_only: false }
+        let (n_out, _) = clean_system_request(scan.clone(), missing_id, "/home/ana".clone(), "/tmp".clone(), 100u64)
+        assert n_out.error == "" && n_out.moved == 0u64 && n_out.failed == 0u64
+        assert n_out.warnings[0u64] == "No eligible items selected."
+
+        let review_scan = StorageScan {
+            scan_id: "scan-1".clone(),
+            scanned_at: 1u64,
+            duration_ms: 0u64,
+            disk_total: 0u64,
+            disk_free: 0u64,
+            items: [review.clone()],
+            safe_items: [],
+            review_items: [review.clone()],
+            safe_bytes: 0u64,
+            review_bytes: 20u64,
+            protected_bytes: 0u64,
+            large_bytes: 0u64,
+            warnings: [],
+        }
+        let safe_only = CleanupRequest { scan_id: "scan-1".clone(), item_ids: [], safe_only: true }
+        let (s_out, s_next) = clean_system_request(review_scan, safe_only, "/home/ana".clone(), "/tmp".clone(), 100u64)
+        assert s_out.error == "" && s_out.moved == 0u64 && s_out.failed == 0u64
+        assert s_out.warnings.len() == 1u64 && s_out.warnings[0u64] == "No eligible items selected."
+        assert s_next.items.len() == 1u64
+    }
+}
+
+test "access memory set, clear, save, load and reset round-trip" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/ana")
+        let loaded_empty = access_load()
+        assert loaded_empty.fda is .None
+        assert loaded_empty.folders.is_empty()
+
+        let m = AccessMemory {}
+        access_set(mut m, "/home/ana/.cache".clone(), "denied".clone(), 10u64)
+        assert m.updated_at is .Some(10u64)
+        assert access_state(m.clone(), "/home/ana/.cache".clone()) is .Some("denied")
+        assert access_state(m.clone(), "/other".clone()) is .None
+        access_set(mut m, "/home/ana/.cache".clone(), "denied".clone(), 20u64)
+        assert m.updated_at is .Some(10u64)
+        access_set(mut m, "/home/ana/.cache".clone(), "granted".clone(), 30u64)
+        assert m.updated_at is .Some(30u64)
+        assert access_state(m.clone(), "/home/ana/.cache".clone()) is .Some("granted")
+        access_set(mut m, "/home/ana/.ssh".clone(), "denied".clone(), 40u64)
+        assert m.updated_at is .Some(40u64)
+        access_set_fda(mut m, false, 50u64)
+        assert m.fda is .Some(false) && m.updated_at is .Some(50u64)
+        access_set_fda(mut m, false, 60u64)
+        assert m.updated_at is .Some(50u64)
+        access_set_fda(mut m, true, 70u64)
+        assert m.fda is .Some(true) && m.updated_at is .Some(70u64)
+
+        assert access_save(m.clone())
+        let round = access_load()
+        assert round.fda is .Some(true)
+        assert round.updated_at is .Some(70u64)
+        assert round.folders.len() == 2u64
+        assert access_state(round.clone(), "/home/ana/.cache".clone()) is .Some("granted")
+        assert access_state(round.clone(), "/home/ana/.ssh".clone()) is .Some("denied")
+
+        access_clear_denied(mut m)
+        assert m.folders.len() == 1u64
+        assert access_state(m.clone(), "/home/ana/.cache".clone()) is .Some("granted")
+        assert access_state(m.clone(), "/home/ana/.ssh".clone()) is .None
+
+        let reset = access_reset(99u64)
+        assert reset.fda is .None && reset.folders.is_empty()
+        assert reset.updated_at is .Some(99u64)
+        assert access_reset_save(123u64)
+        let after = access_load()
+        assert after.fda is .None && after.folders.is_empty()
+        assert after.updated_at is .Some(123u64)
+
+        let file = access_file()
+        std.sys.Fs.write(file, std.bytes.of_str("not json"))?
+        let bad = access_load()
+        assert bad.fda is .None && bad.folders.is_empty() && bad.updated_at is .None
+    }
+}
+
+test "moved cleanup audit preserves item rule metadata" {
+    let item = storage_test_item("/home/ana/.cache/com.tool".clone(), 42u64, .Safe, false, true)
+    item.rule_id = "cache.third_party".clone()
+    item.category = "App caches".clone()
+    item.reason = "third-party app cache".clone()
+    let entry = audit_moved_item("scan-meta".clone(), item, "/home/ana/.local/share/Trash/files/com.tool".clone(), 100u64, 2u64, 77u64, 5u64)
+    assert entry.result == "moved"
+    assert entry.ruleId == "cache.third_party"
+    assert entry.category == "App caches"
+    assert entry.reason == "third-party app cache"
+    assert entry.trashInode == 77u64 && entry.trashDev == 5u64
+    let decoded = parse_audit(audit_encode([entry]))
+    assert decoded.len() == 1u64
+    assert decoded[0u64].ruleId == "cache.third_party"
+    assert decoded[0u64].category == "App caches"
+    assert decoded[0u64].reason == "third-party app cache"
+}
+
+test "access, settings and audit writes surface directory failures" {
+    provide { Fs.FailMakeDir, std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/ana")
+        let access_dir = app_support_dir()
+        let _ = try { std.sys.Fs.make_dir_all(access_dir.clone())?; true } catch { std.sys.IoError { .. } => false }
+        assert storage_test_exists(access_dir.clone())
+        assert !access_save(AccessMemory {})
+        assert !storage_test_exists(access_file())
+        assert !settings_save(settings_default())
+        assert !storage_test_exists(settings_file())
+        assert !storage_test_exists(storage_settings_file())
+
+        let log_dir = audit_dir()
+        let _ = try { std.sys.Fs.make_dir_all(log_dir.clone())?; true } catch { std.sys.IoError { .. } => false }
+        assert storage_test_exists(log_dir)
+        let entry = audit_moved("s".clone(), "/p".clone(), "/t".clone(), 1u64, 1u64, 1u64)
+        assert !audit_append([entry])
+        assert !storage_test_exists(audit_file())
+    }
+}
+
+test "format dates keep long, short and history forms" {
+    assert fmt_date_utc(0u64) == "1 January 1970"
+    let dec24 = 1797984000u64
+    assert fmt_date_utc(dec24) == "23 December 2026"
+    assert fmt_short_date_utc(dec24) == "Dec 23, 2026"
+    assert fmt_history_date_utc(dec24) == "Dec 23"
+    assert fmt_short_date_utc(1704067200u64) == "Jan 1, 2024"
+    assert fmt_history_date_utc(1704067200u64) == "Jan 1"
+}
+
+test "ai output applies explanations, clamps fields and preserves existing owners" {
+    let review = storage_test_item("/review/a".clone(), 30u64, .Review, false, true)
+    let owned = StorageItem {
+        id: "/review/owned".clone(),
+        path: "/review/owned".clone(),
+        display_path: "/review/owned".clone(),
+        name: "owned".clone(),
+        kind: "item".clone(),
+        size_bytes: 50u64,
+        modified_at: 1u64,
+        rule_id: "rule.test".clone(),
+        category: "Tests".clone(),
+        risk: .Review,
+        owner: Option<str>.Some("Existing Owner".clone()),
+        reason: "fixture".clone(),
+        large: false,
+        selectable: true,
+    }
+    let large = storage_test_item("/large/a".clone(), 40u64, .Review, true, false)
+    let base = StorageScan {
+        scan_id: "scan-ai".clone(),
+        scanned_at: 1u64,
+        duration_ms: 0u64,
+        disk_total: 0u64,
+        disk_free: 0u64,
+        items: [review.clone(), large.clone(), owned.clone()],
+        safe_items: [],
+        review_items: [review.clone(), owned.clone()],
+        protected_items: [],
+        large_items: [large.clone()],
+        safe_bytes: 0u64,
+        review_bytes: 80u64,
+        protected_bytes: 0u64,
+        large_bytes: 40u64,
+        warnings: [],
+    }
+
+    let mut_scan = base.clone()
+    let payload = "{\"available\":true,\"label\":\"Local model\",\"detail\":\"Stays local\",\"items\":[{\"id\":\"/review/owned\",\"explanation\":\"  Useful build cache  \",\"owner\":\"New Owner\",\"confidence\":2.0},{\"id\":\"/large/a\",\"explanation\":\"Large download\",\"owner\":\"  Owner Two  \",\"confidence\":-1.0},{\"id\":\"/missing\",\"explanation\":\"ignored\",\"owner\":\"x\",\"confidence\":0.5}]}"
+    match apply_ai_output(mut mut_scan, payload) {
+        .Ok { value } => {
+            assert value.available
+            assert value.label == "Local model"
+            assert value.detail is .Some("Stays local")
+        }
+        .Err { .. } => assert false
+    }
+    assert mut_scan.review_items[1u64].ai_explanation is .Some("Useful build cache")
+    assert mut_scan.review_items[1u64].owner is .Some("Existing Owner")
+    match mut_scan.review_items[1u64].ai_confidence {
+        .Some(c) => assert c == 1.0
+        .None => assert false
+    }
+    assert mut_scan.large_items[0u64].ai_explanation is .Some("Large download")
+    assert mut_scan.large_items[0u64].owner is .Some("Owner Two")
+    match mut_scan.large_items[0u64].ai_confidence {
+        .Some(c) => assert c == 0.0
+        .None => assert false
+    }
+    assert mut_scan.review_items[0u64].ai_explanation is .None
+    assert mut_scan.items[0u64].ai_explanation is .None
+    assert mut_scan.items[1u64].ai_explanation is .Some("Large download")
+    assert mut_scan.items[2u64].ai_explanation is .Some("Useful build cache")
+
+    let mut_long = base.clone()
+    let long_text = "é".repeat(300u64)
+    let long_owner = "o".repeat(100u64)
+    let long_payload = "{\"available\":true,\"items\":[{\"id\":\"/review/a\",\"explanation\":\"  ${long_text}  \",\"owner\":\"${long_owner}\",\"confidence\":0.75}]}"
+    match apply_ai_output(mut mut_long, long_payload) {
+        .Ok { value } => {
+            assert value.available
+            assert value.label == "On-device AI"
+            assert value.detail is .None
+        }
+        .Err { .. } => assert false
+    }
+    let clipped = match mut_long.review_items[0u64].ai_explanation {
+        .Some(text) => text
+        .None => ""
+    }
+    let char_count = 0u64
+    for _ch in clipped.chars() { char_count += 1u64 }
+    assert char_count == 240u64
+    match mut_long.review_items[0u64].owner {
+        .Some(owner) => assert owner.len() == 80u64
+        .None => assert false
+    }
+    match mut_long.review_items[0u64].ai_confidence {
+        .Some(c) => assert c == 0.75
+        .None => assert false
+    }
+
+    let mut_defaults = base.clone()
+    let defaults_payload = "{\"available\":true,\"items\":[{\"id\":\"/review/a\",\"explanation\":\"ok\"},{\"id\":\"/large/a\",\"explanation\":\"  \",\"owner\":\"Ignored\",\"confidence\":0.1}]}"
+    match apply_ai_output(mut mut_defaults, defaults_payload) {
+        .Ok { value } => assert value.available
+        .Err { .. } => assert false
+    }
+    assert mut_defaults.review_items[0u64].ai_explanation is .Some("ok")
+    assert mut_defaults.review_items[0u64].owner is .None
+    match mut_defaults.review_items[0u64].ai_confidence {
+        .Some(c) => assert c == 0.5
+        .None => assert false
+    }
+    assert mut_defaults.large_items[0u64].ai_explanation is .None
+    assert mut_defaults.large_items[0u64].owner is .None
+
+    let mut_unavailable = base.clone()
+    match apply_ai_output(mut mut_unavailable, "{\"available\":false,\"detail\":\"Helper missing\"}") {
+        .Ok { value } => {
+            assert !value.available
+            assert value.label == "Rules only"
+            assert value.detail is .Some("Helper missing")
+        }
+        .Err { .. } => assert false
+    }
+    assert mut_unavailable.review_items[0u64].ai_explanation is .None
+    match apply_ai_output(mut base.clone(), "{\"available\":false}") {
+        .Ok { value } => {
+            assert !value.available
+            assert value.detail is .Some("On-device AI is unavailable.")
+        }
+        .Err { .. } => assert false
+    }
+    match apply_ai_output(mut base.clone(), "not-json") {
+        .Ok { .. } => assert false
+        .Err { error } => assert error == "On-device AI returned an unreadable answer."
+    }
+}
+
+test "scan_roots groups safe caches, logs and installers" {
+    provide { Platform, std.sys.MemFs } {
+        let home = "/home/ana".clone()
+        let tmp = "/tmp/ks-fixture".clone()
+        std.sys.Fs.make_dir_all("/home/ana/.cache".clone())?
+        std.sys.Fs.write("/home/ana/.cache/tool".clone(), b"1234")?
+        std.sys.Fs.make_dir_all("/home/ana/.local/state".clone())?
+        std.sys.Fs.write("/home/ana/.local/state/app.log".clone(), b"12345")?
+        std.sys.Fs.make_dir_all("/home/ana/.local/share/pkg".clone())?
+        std.sys.Fs.write("/home/ana/.local/share/pkg/tool.log".clone(), b"123456")?
+        std.sys.Fs.make_dir_all("/home/ana/Downloads".clone())?
+        std.sys.Fs.write("/home/ana/Downloads/App.dmg".clone(), b"12345678")?
+        std.sys.Fs.write("/home/ana/Downloads/notes.txt".clone(), b"ignored")?
+        std.sys.Fs.make_dir_all(tmp.clone())?
+        Platform.ks_dir_reset(0u64)
+        let scan = scan_roots(home, tmp, 1700000000u64, false)
+        assert scan.scan_id.starts_with("scan-")
+        assert scan.scanned_at == 1700000000u64
+        assert scan.fda
+        assert scan.ai.label == "Rules only"
+        assert scan.warnings.is_empty()
+        let is_linux = std.os.target() is .Linux
+        assert scan.items.len() == if is_linux { 4u64 } else { 2u64 }
+        assert scan.safe_items.len() == if is_linux { 3u64 } else { 1u64 }
+        assert scan.safe_bytes == if is_linux { 15u64 } else { 4u64 }
+        assert scan.review_items.len() == 1u64 && scan.review_bytes == 8u64
+        assert scan.protected_items.is_empty() && scan.protected_bytes == 0u64
+        assert scan.large_items.is_empty() && scan.large_bytes == 0u64
+        if is_linux {
+            assert scan.safe_items[0u64].id == "/home/ana/.local/share/pkg/tool.log"
+            assert scan.safe_items[0u64].rule_id == "logs.user"
+            assert scan.safe_items[0u64].category == "Logs"
+            assert scan.safe_items[0u64].kind == "file"
+            assert scan.safe_items[0u64].selectable
+            assert scan.safe_items[1u64].id == "/home/ana/.local/state/app.log"
+            assert scan.safe_items[2u64].id == "/home/ana/.cache/tool"
+            assert scan.safe_items[2u64].rule_id == "cache.dot"
+            assert scan.safe_items[2u64].category == "Developer caches"
+            assert scan.items[0u64].id == "/home/ana/.local/share/pkg/tool.log"
+        } else {
+            assert scan.safe_items[0u64].id == "/home/ana/.cache/tool"
+            assert scan.safe_items[0u64].rule_id == "cache.dot"
+            assert scan.items[0u64].id == "/home/ana/.cache/tool"
+        }
+        assert scan.review_items[0u64].id == "/home/ana/Downloads/App.dmg"
+        assert scan.review_items[0u64].rule_id == "downloads.installer"
+        assert scan.review_items[0u64].risk is .Review
+        assert scan.review_items[0u64].selectable
+        assert scan.items[scan.items.len() - 1u64].id == "/home/ana/Downloads/App.dmg"
+    }
+}
+
+test "scan_with_access clears denied folders when full disk access returns" {
+    provide { Platform, std.sys.MemFs } {
+        let home = "/home/ana".clone()
+        let tmp = "/tmp/ks-access".clone()
+        std.sys.Fs.make_dir_all(home.clone())?
+        std.sys.Fs.make_dir_all(tmp.clone())?
+        let cancel = std.sync.Atomic.new<u64>(0u64)
+        let prog = std.sync.Shared.new_mutex<ScanProgress>(empty_scan_progress())
+        let folders: Vec<PermissionFolder> = [
+            PermissionFolder { path: "/home/ana/.cache".clone(), state: "denied".clone() },
+            PermissionFolder { path: "/home/ana/.ssh".clone(), state: "granted".clone() },
+        ]
+        let access = AccessMemory {
+            fda: Option<bool>.Some(false),
+            folders,
+            updated_at: Option<u64>.Some(1u64),
+        }
+        let (scan, next) = scan_with_access("scan-access".clone(), home, tmp, 500u64, false, true, false, cancel, prog, access)
+        std.sync.Shared.release_mutex<ScanProgress>(move prog)
+        assert scan.scan_id == "scan-access"
+        assert scan.fda
+        assert !is_cancelled_scan(scan.clone())
+        assert scan.warnings.is_empty()
+        assert next.fda is .Some(true)
+        assert next.updated_at is .Some(500u64)
+        assert next.folders.len() == 1u64
+        assert next.folders[0u64].path == "/home/ana/.ssh"
+        assert next.folders[0u64].state == "granted"
+    }
+}
+
+test "cancelled scan keeps warning and does not mutate access memory" {
+    provide { Platform, std.sys.MemFs } {
+        let home = "/home/ana".clone()
+        let tmp = "/tmp/ks-cancel".clone()
+        std.sys.Fs.make_dir_all(home.clone())?
+        std.sys.Fs.make_dir_all(tmp.clone())?
+        let cancel = std.sync.Atomic.new<u64>(1u64)
+        let prog = std.sync.Shared.new_mutex<ScanProgress>(empty_scan_progress())
+        let access = AccessMemory {}
+        let (scan, next) = scan_with_access("scan-cancel".clone(), home, tmp, 500u64, false, false, false, cancel, prog, access)
+        std.sync.Shared.release_mutex<ScanProgress>(move prog)
+        assert scan.scan_id == "scan-cancel"
+        assert is_cancelled_scan(scan.clone())
+        assert scan.items.is_empty() && scan.safe_items.is_empty()
+        assert scan.warnings.len() == 1u64
+        assert scan.warnings[0u64] == "Scan cancelled."
+        assert next.fda is .None
+        assert next.folders.is_empty()
+        assert apply_finished_scan(Option<StorageScan>.None, scan) is .None
+    }
+}
+
+test "ai_enrich stays off when disabled and leaves items untouched" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.SystemProcess } {
+        std.sys.Env.Test.set("HOME", "/home/ana")
+        let review = storage_test_item("/review/a".clone(), 30u64, .Review, false, true)
+        let mut_scan = StorageScan {
+            scan_id: "scan-ai-off".clone(),
+            scanned_at: 1u64,
+            duration_ms: 0u64,
+            disk_total: 0u64,
+            disk_free: 0u64,
+            items: [review.clone()],
+            safe_items: [],
+            review_items: [review.clone()],
+            protected_items: [],
+            large_items: [],
+            safe_bytes: 0u64,
+            review_bytes: 30u64,
+            protected_bytes: 0u64,
+            large_bytes: 0u64,
+            warnings: [],
+        }
+        let status = ai_enrich(mut mut_scan, false, 100u64)
+        assert !status.available
+        assert status.label == "Rules only"
+        assert status.detail is .Some("AI explanations are off.")
+        assert mut_scan.review_items[0u64].ai_explanation is .None
+    }
+}
+
+test "worker reports cleanup without a scan and refreshes trash" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess } {
+        std.sys.Env.Test.set("HOME", "/home/ana")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/ana/.local/share")
+        let cmd_ch: std.sync.Channel<StorageCmd> = std.sync.Channel.new<StorageCmd>(8u64)
+        let ev_ch: std.sync.Channel<StorageEvent> = std.sync.Channel.new<StorageEvent>(8u64)
+        let prog: std.sync.Shared<std.sync.Mutex<ScanProgress>> = std.sync.Shared.new_mutex<ScanProgress>(empty_scan_progress())
+        let cancel = std.sync.Atomic.new<u64>(0u64)
+        let _ = cmd_ch.try_send(move StorageCmd.Cleanup { scan_id: "missing".clone(), item_ids: [], safe_only: false })
+        let _ = cmd_ch.try_send(move StorageCmd.RefreshTrash)
+        let _ = cmd_ch.try_send(move StorageCmd.Stop)
+        storage_worker_loop(cmd_ch, ev_ch, prog, cancel)
+        match ev_ch.try_recv() {
+            .Ok { value } => match value {
+                .CleanupFailed { message } => assert message == "Run a scan first."
+                _ => assert false
+            }
+            .Err { .. } => assert false
+        }
+        match ev_ch.try_recv() {
+            .Ok { value } => match value {
+                .TrashRefreshed { trash, audit } => {
+                    assert audit.is_empty()
+                    assert trash.available
+                    assert trash.items.is_empty()
+                    assert trash.total_bytes == 0u64
+                }
+                _ => assert false
+            }
+            .Err { .. } => assert false
+        }
+        match ev_ch.try_recv() {
+            .Ok { .. } => assert false
+            .Err { .. } => {}
+        }
+        std.sync.Channel.release<StorageCmd>(move cmd_ch)
+        std.sync.Channel.release<StorageEvent>(move ev_ch)
+        std.sync.Shared.release_mutex<ScanProgress>(move prog)
+    }
+}
+
+test "worker scans a real fixture and persists access memory" {
+    provide { Platform, std.sys.SystemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess } {
+        let base = if std.os.target() is .MacOs { "/Users/Shared".clone() } else { "/tmp".clone() }
+        let t = std.r#test.TempDir.new_in(base, "kitsara-worker")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path()
+        std.sys.Env.Test.set("HOME", home.clone())
+        std.sys.Env.Test.set("XDG_DATA_HOME", "${home}/.local/share".clone())
+        let tmpdir = "${home}/tmp".clone()
+        std.sys.Env.Test.set("TMPDIR", tmpdir.clone())
+        std.sys.Fs.make_dir_all(tmpdir)?
+        std.sys.Fs.make_dir_all("${home}/.cache".clone())?
+        std.sys.Fs.write("${home}/.cache/com.tool".clone(), b"12345678")?
+        std.sys.Fs.make_dir_all("${home}/.local/state".clone())?
+        std.sys.Fs.write("${home}/.local/state/app.log".clone(), b"12345")?
+        std.sys.Fs.make_dir_all("${home}/.local/share".clone())?
+        std.sys.Fs.make_dir_all("${home}/Downloads".clone())?
+        std.sys.Fs.write("${home}/Downloads/App.dmg".clone(), b"1234567")?
+
+        let cmd_ch: std.sync.Channel<StorageCmd> = std.sync.Channel.new<StorageCmd>(8u64)
+        let ev_ch: std.sync.Channel<StorageEvent> = std.sync.Channel.new<StorageEvent>(8u64)
+        let prog: std.sync.Shared<std.sync.Mutex<ScanProgress>> = std.sync.Shared.new_mutex<ScanProgress>(empty_scan_progress())
+        let cancel = std.sync.Atomic.new<u64>(0u64)
+        let _ = cmd_ch.try_send(move StorageCmd.Scan { ai_enabled: false })
+        let _ = cmd_ch.try_send(move StorageCmd.Stop)
+        storage_worker_loop(cmd_ch, ev_ch, prog, cancel)
+        let scanned = match ev_ch.try_recv() {
+            .Ok { value } => match value {
+                .ScanFinished { scan, trash, audit } => {
+                    assert trash.available && audit.is_empty()
+                    scan
+                }
+                _ => {
+                    assert false
+                    StorageScan {
+                        scan_id: "".clone(), scanned_at: 0u64, duration_ms: 0u64, disk_total: 0u64,
+                        disk_free: 0u64, items: [], safe_bytes: 0u64, review_bytes: 0u64,
+                        protected_bytes: 0u64, large_bytes: 0u64, warnings: [],
+                    }
+                }
+            }
+            .Err { .. } => {
+                assert false
+                StorageScan {
+                    scan_id: "".clone(), scanned_at: 0u64, duration_ms: 0u64, disk_total: 0u64,
+                    disk_free: 0u64, items: [], safe_bytes: 0u64, review_bytes: 0u64,
+                    protected_bytes: 0u64, large_bytes: 0u64, warnings: [],
+                }
+            }
+        }
+        assert scanned.scan_id.starts_with("scan-")
+        assert !is_cancelled_scan(scanned.clone())
+        assert scanned.fda
+        assert scanned.ai.label == "Rules only"
+        assert scanned.ai.detail is .Some("AI explanations are off.")
+        let safe_id = "${home}/.cache/com.tool".clone()
+        let log_id = "${home}/.local/state/app.log".clone()
+        let found_safe = false
+        let found_log = false
+        for it in scanned.safe_items.view_of() {
+            if it.id == safe_id { found_safe = true }
+            if it.id == log_id { found_log = true }
+        }
+        assert found_safe
+        if std.os.target() is .Linux { assert found_log }
+        let found_installer = false
+        for it in scanned.review_items.view_of() {
+            if it.id == "${home}/Downloads/App.dmg".clone() { found_installer = true }
+        }
+        assert found_installer
+        let memory = access_load()
+        assert memory.fda is .Some(true)
+        assert storage_test_exists(join_path(app_support_dir(), "permissions.json".clone()))
+        match ev_ch.try_recv() {
+            .Ok { .. } => assert false
+            .Err { .. } => {}
+        }
+        std.sync.Channel.release<StorageCmd>(move cmd_ch)
+        std.sync.Channel.release<StorageEvent>(move ev_ch)
+        std.sync.Shared.release_mutex<ScanProgress>(move prog)
+    }
+}
+
+test "worker scan honors cancellation requested before it starts" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess } {
+        std.sys.Env.Test.set("HOME", "/home/ana")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/ana/.local/share")
+        let cmd_ch: std.sync.Channel<StorageCmd> = std.sync.Channel.new<StorageCmd>(8u64)
+        let ev_ch: std.sync.Channel<StorageEvent> = std.sync.Channel.new<StorageEvent>(8u64)
+        let prog: std.sync.Shared<std.sync.Mutex<ScanProgress>> = std.sync.Shared.new_mutex<ScanProgress>(empty_scan_progress())
+        let cancel = std.sync.Atomic.new<u64>(1u64)
+        let _ = cmd_ch.try_send(move StorageCmd.Scan { ai_enabled: false })
+        let _ = cmd_ch.try_send(move StorageCmd.Stop)
+        storage_worker_loop(cmd_ch, ev_ch, prog, cancel)
+        match ev_ch.try_recv() {
+            .Ok { value } => match value {
+                .ScanFinished { scan, trash, audit } => {
+                    assert is_cancelled_scan(scan)
+                    let _ = trash
+                    let _ = audit
+                }
+                _ => assert false
+            }
+            .Err { .. } => assert false
+        }
+        assert cancel.load(std.sync.Ordering.Relaxed) == 0u64
+        std.sync.Channel.release<StorageCmd>(move cmd_ch)
+        std.sync.Channel.release<StorageEvent>(move ev_ch)
+        std.sync.Shared.release_mutex<ScanProgress>(move prog)
+    }
+}
+
+test "auto cleanup cancelled before its scan does not run" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess } {
+        std.sys.Env.Test.set("HOME", "/home/ana")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/ana/.local/share")
+        let prog: std.sync.Shared<std.sync.Mutex<ScanProgress>> = std.sync.Shared.new_mutex<ScanProgress>(empty_scan_progress())
+        let cancel = std.sync.Atomic.new<u64>(1u64)
+        let result = worker_auto_run(prog, cancel, 2000000000u64)
+        assert !result.ran
+        assert result.moved == 0u64
+        assert cancel.load(std.sync.Ordering.Relaxed) == 0u64
+        std.sync.Shared.release_mutex<ScanProgress>(move prog)
+    }
+}
+
+test "auto cleanup prunes moved items from worker last scan" {
+    let item = storage_test_item("/home/ana/.cache/com.tool".clone(), 8u64, .Safe, false, true)
+    let scan = storage_test_scan_with("scan-auto".clone(), [item.clone()])
+    scan.safe_items = [item.clone()]
+    scan.safe_bytes = 8u64
+    let kept = worker_update_last_scan(Option<StorageScan>.Some(scan.clone()), [])
+    match kept {
+        .Some(s) => {
+            assert s.scan_id == "scan-auto"
+            assert s.items.len() == 1u64 && s.safe_items.len() == 1u64
+        }
+        .None => assert false
+    }
+    let updated = worker_update_last_scan(Option<StorageScan>.Some(scan), [item.id.clone()])
+    match updated {
+        .Some(s) => {
+            assert s.scan_id == "scan-auto"
+            assert s.items.is_empty()
+            assert s.safe_items.is_empty()
+            assert s.safe_bytes == 0u64
+        }
+        .None => assert false
+    }
+    let none = worker_update_last_scan(Option<StorageScan>.None, [item.id.clone()])
+    assert none is .None
+}
+
+test "validation rejects a symlinked allowed folder into a protected home folder" {
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.SystemProcess } {
+        let base = if std.os.target() is .MacOs { "/Users/Shared".clone() } else { "/tmp".clone() }
+        let t = std.r#test.TempDir.new_in(base, "kitsara-symlink")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path()
+        let docs = join_path(home.clone(), "Documents".clone())
+        std.sys.Fs.make_dir_all(join_path(docs.clone(), "work".clone()))?
+        std.sys.Fs.write(join_path(docs.clone(), "work/secret.txt".clone()), b"secret")?
+        let cache = join_path(home.clone(), ".cache".clone())
+        let cmd = std.sys.command("/bin/ln")
+        std.sys.arg(mut cmd, "-s")
+        std.sys.arg(mut cmd, docs)
+        std.sys.arg(mut cmd, cache.clone())
+        let out = std.sys.Process.run_status(cmd)?
+        assert !out.timed_out && out.status == std.sys.Exit.Code { code: 0u8 }
+        let linked = join_path(cache, "work".clone())
+        assert validate_clean_path_msg(linked.clone(), home.clone(), "/tmp".clone()) == "path contains a symbolic link"
+        assert !validate_clean_path(linked, home, "/tmp".clone())
+    }
+}
+
+test "scan warns when downloads or home walk hits the entry budget" {
+    provide { Platform, std.sys.MemFs } {
+        let home = "/home/ana".clone()
+        let tmp = "/tmp/ks-limit".clone()
+        let downloads = join_path(home.clone(), "Downloads".clone())
+        std.sys.Fs.make_dir_all(downloads.clone())?
+        std.sys.Fs.make_dir_all(tmp.clone())?
+        let i = 0u64
+        while i < 3001u64 {
+            std.sys.Fs.write(join_path(downloads.clone(), "f${i}.bin".clone()), b"x")?
+            i += 1u64
+        }
+        Platform.ks_dir_reset(0u64)
+        let scan = scan_roots(home, tmp, 1700000000u64, false)
+        let found = false
+        for warning in scan.warnings.view_of() {
+            if warning == "Downloads was only partially scanned because it has too many items; 1 entry was skipped." { found = true }
+        }
+        assert found
+        assert partial_scan_warning(true, 2u64) == "Downloads was only partially scanned because it has too many items; 2 entries were skipped."
+        assert partial_scan_warning(false, 1u64) == "Some home folders were only partially scanned because they have too many items; 1 entry was skipped."
+        assert partial_scan_warning(false, 0u64) == "Some home folders were only partially scanned because they have too many items."
+    }
+}
+
+test "worker late cancel does not poison the next scan" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess } {
+        std.sys.Env.Test.set("HOME", "/home/ana")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/ana/.local/share")
+        let cmd_ch: std.sync.Channel<StorageCmd> = std.sync.Channel.new<StorageCmd>(8u64)
+        let ev_ch: std.sync.Channel<StorageEvent> = std.sync.Channel.new<StorageEvent>(8u64)
+        let prog: std.sync.Shared<std.sync.Mutex<ScanProgress>> = std.sync.Shared.new_mutex<ScanProgress>(empty_scan_progress())
+        let cancel = std.sync.Atomic.new<u64>(0u64)
+        let _ = cmd_ch.try_send(move StorageCmd.Scan { ai_enabled: false })
+        let _ = cmd_ch.try_send(move StorageCmd.Cancel)
+        let _ = cmd_ch.try_send(move StorageCmd.Scan { ai_enabled: false })
+        let _ = cmd_ch.try_send(move StorageCmd.Stop)
+        storage_worker_loop(cmd_ch, ev_ch, prog, cancel)
+        let first_ok = false
+        match ev_ch.try_recv() {
+            .Ok { value } => match value {
+                .ScanFinished { scan, .. } => assert !is_cancelled_scan(scan)
+                _ => assert false
+            }
+            .Err { .. } => assert false
+        }
+        first_ok = true
+        assert first_ok
+        match ev_ch.try_recv() {
+            .Ok { value } => match value {
+                .ScanFinished { scan, .. } => assert !is_cancelled_scan(scan)
+                _ => assert false
+            }
+            .Err { .. } => assert false
+        }
+        assert cancel.load(std.sync.Ordering.Relaxed) == 0u64
+        std.sync.Channel.release<StorageCmd>(move cmd_ch)
+        std.sync.Channel.release<StorageEvent>(move ev_ch)
+        std.sync.Shared.release_mutex<ScanProgress>(move prog)
+    }
+}

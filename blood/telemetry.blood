@@ -1,0 +1,789 @@
+namespace kitsara
+
+pub struct ProcessReading {
+    pub pid: u64,
+    pub name: str,
+    pub cpu_pct: f32,
+    pub memory_bytes: u64,
+}
+
+pub struct CoreReading {
+    pub kind: CoreKind,
+    pub label: str,
+    pub temp_c: Option<f32>,
+    pub usage_pct: Option<f32>,
+    pub freq_mhz: Option<u32>,
+    pub keys: Vec<str>,
+}
+
+pub struct FanReading {
+    pub name: str,
+    pub rpm: u64,
+    pub max_rpm: Option<u64>,
+}
+
+pub struct PowerReading {
+    pub cpu_w: Option<f32>,
+    pub gpu_w: Option<f32>,
+    pub ane_w: Option<f32>,
+    pub ram_w: Option<f32>,
+    pub chip_w: Option<f32>,
+    pub sys_w: Option<f32>,
+    pub display_w: Option<f32>,
+    pub dc_in_w: Option<f32>,
+    pub cpu_usage: f32,
+    pub gpu_usage: f32,
+    pub gpu_usage_available: bool,
+    pub cpu_freq_mhz: u32,
+    pub gpu_freq_mhz: u32,
+    pub perf_freq_mhz: Option<u32>,
+    pub eff_freq_mhz: Option<u32>,
+    pub super_freq_mhz: Option<u32>,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub swap_used: u64,
+    pub mem_pressure_pct: Option<f32>,
+    pub battery_percent: Option<u64>,
+    pub battery_charging: bool,
+    pub battery_plugged: Option<bool>,
+    pub fans: Vec<FanReading>,
+}
+
+@derive(Copy) pub struct CoreGap {
+    pub kind: CoreKind,
+    pub cores: u64,
+    pub mapped: u64,
+}
+
+pub struct ChipInfo {
+    pub brand: str,
+    pub model: str,
+    pub memory_gb: u64,
+    pub cores: u64,
+    pub gpu_cores: u64,
+    pub core_gaps: Vec<CoreGap>,
+}
+
+pub struct Snapshot {
+    pub seq: u64,
+    pub tick_ms: u64,
+    pub chip: ChipInfo,
+    pub general_c: Option<f32>,
+    pub cpu_c: Option<f32>,
+    pub gpu_c: Option<f32>,
+    pub status: ThermalStatus,
+    pub pressure: ThermalPressure,
+    pub groups: Vec<GroupTemp>,
+    pub cores: Vec<CoreReading>,
+    pub sensors: Vec<SensorReading>,
+    pub sensor_total: u64,
+    pub power: PowerReading,
+    pub processes: Vec<ProcessReading>,
+    pub process_total: u64,
+    pub warnings: Vec<str>,
+}
+
+fn read_sys_info(kind: i32) -> str needs { Platform } {
+    let buf: [u8; 128] = [0u8; 128]
+    let n = Platform.ks_sys_info(kind, mut buf)
+    if n <= 0 { return "" }
+    std.text.from_utf8_slice(buf[0..n.to_u64()]) catch { std.Malformed { .. } => "" }
+}
+
+fn perflevel_label(name: str) -> str {
+    let lower = std.text.lower(name)
+    if lower.contains("efficien") { return "E".clone() }
+    if lower.contains("super") { return "S".clone() }
+    if lower.contains("performance") { return "P".clone() }
+    ""
+}
+
+fn perflevel_tiers() -> Vec<(str, u64)> needs { Platform } {
+    let out: Vec<(str, u64)> = []
+    let counts: Vec<u64> = []
+    let names: Vec<str> = []
+    let count = Platform.ks_perflevel_count()
+    if count > 0i32 {
+        let i: i32 = 0i32
+        while i < count {
+            let buf: [u8; 64] = [0u8; 64]
+            let n = Platform.ks_perflevel_name(i, mut buf)
+            let name: str = if n > 0i32 {
+                std.text.from_utf8_slice(buf[0..n.to_u64()]) catch { std.Malformed { .. } => "" }
+            } else { "" }
+            let cores = Platform.ks_perflevel_cpus(i)
+            if cores > 0u64 {
+                names.push(name)
+                counts.push(cores)
+            }
+            i += 1i32
+        }
+    }
+    if counts.len() == 1u64 {
+        out.push(("_".clone(), counts[0u64]))
+    } else if counts.len() == 2u64 {
+        let hi_name = perflevel_label(names[0u64].clone())
+        let lo_name = perflevel_label(names[1u64].clone())
+        let brand = read_sys_info(0)
+        let legacy = brand.contains("M1") || brand.contains("M2") || brand.contains("M3")
+            || brand.contains("M4") || brand.contains("A1")
+        let lo = if legacy { "E".clone() } else { "P".clone() }
+        let hi = if legacy { "P".clone() } else { "S".clone() }
+        if lo_name != "" && hi_name != "" {
+            lo = lo_name
+            hi = hi_name
+        }
+        out.push((lo, counts[1u64]))
+        out.push((hi, counts[0u64]))
+    } else if counts.len() >= 3u64 {
+        let hi_name = perflevel_label(names[0u64].clone())
+        let mid_name = perflevel_label(names[1u64].clone())
+        let lo_name = perflevel_label(names[2u64].clone())
+        let lo = "E".clone()
+        let mid = "P".clone()
+        let hi = "S".clone()
+        if lo_name != "" && mid_name != "" && hi_name != "" {
+            lo = lo_name
+            mid = mid_name
+            hi = hi_name
+        }
+        out.push((lo, counts[2u64]))
+        out.push((mid, counts[1u64]))
+        out.push((hi, counts[0u64]))
+    }
+    if out.is_empty() {
+        let perf = Platform.ks_sys_u64(3)
+        let eff = Platform.ks_sys_u64(4)
+        if eff > 0u64 { out.push(("E".clone(), eff)) }
+        if perf > 0u64 { out.push(("P".clone(), perf)) }
+    }
+    out
+}
+
+fn smc_key_names(handle: i32) -> Vec<str> needs { Platform } {
+    let out: Vec<str> = []
+    if handle <= 0i32 { return out }
+    let count = Platform.ks_smc_key_count(handle)
+    if count <= 0i32 { return out }
+    let n = count.to_u32()
+    let i: u32 = 0u32
+    while i < n {
+        let code = Platform.ks_smc_key_by_index(handle, i)
+        if code != 0u32 { out.push(key_name(code)) }
+        i += 1u32
+    }
+    out
+}
+
+fn session_keys(session: SmcSession) -> Vec<str> {
+    let out: Vec<str> = []
+    for sensor in session.sensors.view_of() {
+        out.push(key_name(sensor.code))
+    }
+    out.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+    out
+}
+
+fn key_lists_equal(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn is_ram_key(name: str) -> bool {
+    if name.len() != 4u64 { return false }
+    if name.byte(0u64) != 80u8 || name.byte(1u64) != 90u8 || name.byte(2u64) != 68u8 { return false }
+    let b = name.byte(3u64)
+    b >= 49u8 && b <= 57u8
+}
+
+fn ram_keys_from(all: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in all.view_of() {
+        if is_ram_key(name.clone()) { out.push(name.clone()) }
+    }
+    out.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+    out
+}
+
+fn fan_keys_from(all: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in all.view_of() {
+        if name.len() != 4u64 { continue }
+        if name.byte(0u64) != 70u8 || name.byte(2u64) != 65u8 || name.byte(3u64) != 99u8 { continue }
+        out.push(name.clone())
+    }
+    out.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+    out
+}
+
+fn smc_ram_power(session: SmcSession, ram_keys: Vec<str>) -> Option<f32> needs { Platform } {
+    if ram_keys.is_empty() { return Option<f32>.None }
+    let total: f32 = 0.0
+    for key in ram_keys.view_of() {
+        match smc_read_float(session, key.clone()) {
+            .Some(v) => total += v
+            .None => return Option<f32>.None
+        }
+    }
+    if !std.f32.is_finite(total) || total < 0.0 { return Option<f32>.None }
+    Option<f32>.Some(total)
+}
+
+fn smc_sys_power(session: SmcSession, has_battery: bool) -> Option<f32> needs { Platform } {
+    let keys: Vec<str> = []
+    keys.push("PSTR".clone())
+    if !has_battery {
+        keys.push("PDTR".clone())
+        keys.push("PD0R".clone())
+    }
+    let first: Option<f32> = Option<f32>.None
+    for key in keys.view_of() {
+        match smc_read_float(session, key.clone()) {
+            .Some(v) => {
+                if v > 0.0 { return Option<f32>.Some(v) }
+                match first {
+                    .Some(_) => {}
+                    .None => first = Option<f32>.Some(v)
+                }
+            }
+            .None => {}
+        }
+    }
+    first
+}
+
+fn smc_display_power(session: SmcSession) -> Option<f32> needs { Platform } {
+    match smc_read_float(session, "PBwo") {
+        .Some(v) => Option<f32>.Some(v)
+        .None => smc_read_float(session, "PDBR")
+    }
+}
+
+fn read_fan_rpm(session: SmcSession, key: str) -> Option<u64> needs { Platform } {
+    match smc_read_float(session, key) {
+        .Some(v) => {
+            if std.f32.is_finite(v) && v >= 0.0 && v <= 100000.0 {
+                return Option<u64>.Some(v.to_u64())
+            }
+            Option<u64>.None
+        }
+        .None => Option<u64>.None
+    }
+}
+
+fn fan_max_key(key: str) -> str {
+    if key.len() != 4u64 { return "".clone() }
+    let bytes: [u8; 4] = [key.byte(0u64), key.byte(1u64), 77u8, 120u8]
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => "".clone() }
+}
+
+fn read_fans(session: SmcSession, fan_keys: Vec<str>) -> Vec<FanReading> needs { Platform } {
+    let fans: Vec<FanReading> = []
+    let i: u64 = 0u64
+    while i < fan_keys.len() {
+        let key = fan_keys[i].clone()
+        match read_fan_rpm(session, key.clone()) {
+            .Some(rpm) => {
+                let max_key = fan_max_key(key)
+                let max_rpm: Option<u64> = if max_key == "" {
+                    Option<u64>.None
+                } else {
+                    match read_fan_rpm(session, max_key) {
+                        .Some(m) => if m > 0u64 { Option<u64>.Some(m) } else { Option<u64>.None }
+                        .None => Option<u64>.None
+                    }
+                }
+                fans.push(FanReading {
+                    name: "fan${i}",
+                    rpm,
+                    max_rpm,
+                })
+            }
+            .None => {}
+        }
+        i += 1u64
+    }
+    fans
+}
+
+fn power_w_option(kind: i32) -> Option<f32> needs { Platform } {
+    let w = Platform.ks_power_w(kind)
+    if std.f32.is_finite(w) && w >= 0.0 { Option<f32>.Some(w) } else { Option<f32>.None }
+}
+
+fn freq_option(mhz: u32) -> Option<u32> {
+    if mhz > 0u32 { Option<u32>.Some(mhz) } else { Option<u32>.None }
+}
+
+fn power_tier_for_kind(kind: CoreKind) -> i32 needs { Platform } {
+    let ch = kind.code().byte(0u64)
+    let n = Platform.ks_power_tier_count()
+    let i: i32 = 0i32
+    while i < n {
+        if Platform.ks_power_tier_char(i) == ch.to_u32() { return i }
+        i += 1i32
+    }
+    -1i32
+}
+
+fn collect_processes() -> (Vec<ProcessReading>, u64) needs { Platform } {
+    let all: Vec<ProcessReading> = []
+    let n = Platform.ks_proc_refresh()
+    let i: i32 = 0i32
+    while i < n {
+        let buf: [u8; 64] = [0u8; 64]
+        let len = Platform.ks_proc_name(i, mut buf)
+        let name: str = if len > 0i32 {
+            std.text.from_utf8_slice(buf[0..len.to_u64()]) catch { std.Malformed { .. } => "?" }
+        } else { "?" }
+        all.push(ProcessReading {
+            pid: Platform.ks_proc_pid(i).to_u64(),
+            name,
+            cpu_pct: Platform.ks_proc_cpu_x100(i).to_f32() / 100.0,
+            memory_bytes: Platform.ks_proc_mem(i),
+        })
+        i += 1i32
+    }
+    let total = all.len()
+    all.sort_by(|a: ProcessReading, b: ProcessReading| -> std.Ordering {
+        if a.cpu_pct > b.cpu_pct { return std.Ordering.Less }
+        if a.cpu_pct < b.cpu_pct { return std.Ordering.Greater }
+        if a.memory_bytes > b.memory_bytes { return std.Ordering.Less }
+        if a.memory_bytes < b.memory_bytes { return std.Ordering.Greater }
+        std.Ordering.Equal
+    })
+    let keep: Vec<u64> = []
+    let idx: u64 = 0u64
+    while idx < all.len() && idx < 40u64 {
+        keep.push(all[idx].pid)
+        idx += 1u64
+    }
+    let by_mem = all.clone()
+    by_mem.sort_by(|a: ProcessReading, b: ProcessReading| -> std.Ordering {
+        if a.memory_bytes > b.memory_bytes { return std.Ordering.Less }
+        if a.memory_bytes < b.memory_bytes { return std.Ordering.Greater }
+        if a.cpu_pct > b.cpu_pct { return std.Ordering.Less }
+        if a.cpu_pct < b.cpu_pct { return std.Ordering.Greater }
+        std.Ordering.Equal
+    })
+    idx = 0u64
+    while idx < by_mem.len() && idx < 15u64 {
+        let pid = by_mem[idx].pid
+        let present: bool = false
+        for k in keep.view_of() {
+            if k == pid { present = true }
+        }
+        if !present { keep.push(pid) }
+        idx += 1u64
+    }
+    let rows: Vec<ProcessReading> = []
+    for p in all.view_of() {
+        let want: bool = false
+        for k in keep.view_of() {
+            if k == p.pid { want = true }
+        }
+        if want { rows.push(p.clone()) }
+    }
+    rows.sort_by(|a: ProcessReading, b: ProcessReading| -> std.Ordering {
+        if a.cpu_pct > b.cpu_pct { return std.Ordering.Less }
+        if a.cpu_pct < b.cpu_pct { return std.Ordering.Greater }
+        if a.memory_bytes > b.memory_bytes { return std.Ordering.Less }
+        if a.memory_bytes < b.memory_bytes { return std.Ordering.Greater }
+        std.Ordering.Equal
+    })
+    (rows, total)
+}
+
+pub struct Sampler {
+    pub session: SmcSession,
+    pub catalog: SensorCatalog,
+    pub core_map: CoreMap,
+    pub brand: str,
+    pub model: str,
+    pub memory_gb: u64,
+    pub gpu_cores: u64,
+    pub core_gaps: Vec<CoreGap>,
+    pub tiers: Vec<(str, u64)>,
+    pub fan_keys: Vec<str>,
+    pub ram_keys: Vec<str>,
+    pub is_vm: bool,
+    pub last_status: ThermalStatus,
+    pub seq: u64,
+    pub spike: SpikeFilter,
+    pub last_sample_ms: u64,
+    pub empty_streak: u32,
+    pub reconnect_cooldown: u32,
+    pub warnings: Vec<str>,
+}
+
+fn compute_core_gaps(tiers: Vec<(str, u64)>, core_map: CoreMap) -> Vec<CoreGap> {
+    let gaps: Vec<CoreGap> = []
+    for tier in tiers.view_of() {
+        if tier.1 == 0u64 { continue }
+        let kind = CoreKind.from_label(tier.0.clone())
+        if kind is .Unknown { continue }
+        let mapped: u64 = 0u64
+        for slot in core_map.slots.view_of() {
+            if slot.kind == kind { mapped += 1u64 }
+        }
+        if mapped < tier.1 {
+            gaps.push(CoreGap { kind, cores: tier.1, mapped })
+        }
+    }
+    gaps
+}
+
+pub fn sampler_open() -> Option<Sampler> needs { Platform } {
+    let brand = read_sys_info(0)
+    if brand == "" { brand = "Mac".clone() }
+    let model = read_sys_info(1)
+    let memory_gb = Platform.ks_sys_u64(0) / 1073741824u64
+    let tiers = perflevel_tiers()
+    let is_vm = Platform.ks_is_vm() != 0i32
+    let session = match smc_open() {
+        .Some(s) => s
+        .None => SmcSession { handle: 0i32, sensors: [] }
+    }
+    let has_smc = session.handle > 0i32
+    let all_keys: Vec<str> = if has_smc { smc_key_names(session.handle) } else { [] }
+    let fan_keys = fan_keys_from(all_keys.clone())
+    let ram_keys = ram_keys_from(all_keys.clone())
+    let keys: Vec<str> = []
+    for sensor in session.sensors.view_of() {
+        keys.push(key_name(sensor.code))
+    }
+    keys.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+    let core_map = build_core_map(brand.clone(), tiers.clone(), keys.clone())
+    let catalog = build_catalog(keys.clone(), core_map.clone(), brand.clone(), tiers.clone())
+    let _ = Platform.ks_proc_refresh()
+    let _ = Platform.ks_cpu_refresh()
+    let gpu_cores = Platform.ks_gpu_cores()
+    let core_gaps = compute_core_gaps(tiers.clone(), core_map.clone())
+    let warnings: Vec<str> = []
+    let power_ok = Platform.ks_power_init() == 0i32 && Platform.ks_power_available() != 0i32
+    if !power_ok {
+        warnings.push("Power and clock readings unavailable (IOReport or frequency table unavailable).".clone())
+    }
+    if !has_smc {
+        if power_ok && !is_vm {
+            warnings.push("SMC readings unavailable (AppleSMC service unavailable). Using system CPU and GPU averages.".clone())
+        } else {
+            warnings.push("SMC readings unavailable (AppleSMC service unavailable). Temperatures won't appear.".clone())
+        }
+    }
+    .Some(Sampler {
+        session,
+        catalog,
+        core_map,
+        brand,
+        model,
+        memory_gb,
+        gpu_cores,
+        core_gaps,
+        tiers,
+        fan_keys,
+        ram_keys,
+        is_vm,
+        last_status: ThermalStatus.Normal,
+        seq: 0u64,
+        spike: spike_filter_new(),
+        last_sample_ms: 0u64,
+        empty_streak: 0u32,
+        reconnect_cooldown: 0u32,
+        warnings,
+    })
+}
+
+pub fn Sampler.collect(move s: Sampler) -> (Snapshot, Sampler) needs { Platform, std.sys.Clock } {
+    let seq = s.seq + 1u64
+    let now_ns = std.time.wall_ns()
+    let now_ms = if now_ns > 0i64 { (now_ns / 1000000i64).to_u64() } else { 0u64 }
+    let elapsed_ms = if s.last_sample_ms > 0u64 && now_ms > s.last_sample_ms { now_ms - s.last_sample_ms } else { 0u64 }
+    let raw_read = smc_read(s.session)
+    if raw_read.is_empty() {
+        s.empty_streak += 1u32
+    } else {
+        s.empty_streak = 0u32
+        s.reconnect_cooldown = 0u32
+    }
+    if !s.is_vm && (s.session.handle <= 0i32 || s.empty_streak >= 3u32) {
+        if s.reconnect_cooldown > 0u32 {
+            s.reconnect_cooldown -= 1u32
+        } else {
+            s.reconnect_cooldown = 10u32
+            match smc_open() {
+                .Some(fresh) => {
+                    let old_keys = session_keys(s.session)
+                    let new_keys = session_keys(fresh)
+                    let changed = !key_lists_equal(old_keys, new_keys)
+                    if s.session.handle > 0i32 { smc_close(s.session) }
+                    s.session = fresh
+                    s.empty_streak = 0u32
+                    s.spike = spike_filter_reset()
+                    let all_keys = smc_key_names(s.session.handle)
+                    s.fan_keys = fan_keys_from(all_keys.clone())
+                    s.ram_keys = ram_keys_from(all_keys.clone())
+                    if changed {
+                        let ckeys: Vec<str> = []
+                        for sensor in s.session.sensors.view_of() {
+                            ckeys.push(key_name(sensor.code))
+                        }
+                        ckeys.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+                        let next_map = build_core_map(s.brand.clone(), s.tiers.clone(), ckeys.clone())
+                        let next_catalog = build_catalog(ckeys.clone(), next_map.clone(), s.brand.clone(), s.tiers.clone())
+                        s.core_map = next_map
+                        s.core_gaps = compute_core_gaps(s.tiers.clone(), s.core_map.clone())
+                        s.catalog = next_catalog
+                    }
+                    let kept_warnings: Vec<str> = []
+                    for warning in s.warnings.view_of() {
+                        if !warning.starts_with("SMC readings unavailable") {
+                            kept_warnings.push(warning.clone())
+                        }
+                    }
+                    s.warnings = kept_warnings
+                    if raw_read.is_empty() {
+                        let again = smc_read(s.session)
+                        if !again.is_empty() {
+                            raw_read = again
+                            s.empty_streak = 0u32
+                            s.reconnect_cooldown = 0u32
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    let spike_in = s.spike.clone()
+    let (filtered, next_spike) = spike_filter_apply(move spike_in, raw_read.clone(), elapsed_ms)
+    let raw = spike_values_to_smc(filtered)
+    let report = s.catalog.evaluate(raw, s.core_map.clone())
+    let pressure = ThermalPressure.from_level(Platform.ks_thermal_pressure())
+    let status = ThermalStatus.classify(s.last_status, report.general_c, pressure)
+
+    let battery_n = Platform.ks_battery(0)
+    let battery_percent: Option<u64> = if battery_n >= 0i32 { Option<u64>.Some(battery_n.to_u64()) } else { Option<u64>.None }
+    let present = Platform.ks_battery(3) != 0i32
+    let battery_plugged: Option<bool> = if present { Option<bool>.Some(Platform.ks_battery(2) != 0i32) } else { Option<bool>.None }
+    let sys_smc = smc_sys_power(s.session, present)
+    let ram_smc = smc_ram_power(s.session, s.ram_keys.clone())
+    let power_ok = if Platform.ks_power_available() != 0i32 {
+        let sys_arg: f32 = match sys_smc {
+            .Some(v) => v
+            .None => -1.0
+        }
+        let ram_arg: f32 = match ram_smc {
+            .Some(v) => v
+            .None => -1.0
+        }
+        Platform.ks_power_refresh(sys_arg, ram_arg) == 0i32
+    } else {
+        false
+    }
+
+    let cpu_count = Platform.ks_cpu_refresh().to_u64()
+    let cpu_host = Platform.ks_cpu_total_x1000().to_f32() / 1000.0
+    let cpu_usage: f32 = if power_ok {
+        let u = Platform.ks_power_cpu_usage_x1000()
+        if u >= 0i32 { u.to_f32() / 1000.0 } else { cpu_host }
+    } else {
+        cpu_host
+    }
+    let cpu_freq_mhz: u32 = if power_ok { Platform.ks_power_freq_mhz(0) } else { 0u32 }
+
+    let cores: Vec<CoreReading> = []
+    let i: u64 = 0u64
+    while i < s.core_map.slots.len() {
+        let slot = s.core_map.slots[i]
+        let temp_c: Option<f32> = if i < report.core_temps.len() { report.core_temps[i] } else { Option<f32>.None }
+        let usage_pct: Option<f32> = if slot.cpu_index >= 0i32 && slot.cpu_index.to_u64() < cpu_count {
+            Option<f32>.Some(Platform.ks_cpu_usage_x1000(slot.cpu_index).to_f32() / 1000.0)
+        } else { Option<f32>.None }
+        let freq_mhz: Option<u32> = .None
+        if power_ok {
+            let tier = power_tier_for_kind(slot.kind)
+            if tier >= 0i32 {
+                let ci = slot.tier_index.to_i32()
+                let core_usage = Platform.ks_power_tier_core_usage_x1000(tier, ci)
+                if core_usage >= 0i32 {
+                    usage_pct = Option<f32>.Some(core_usage.to_f32() / 1000.0)
+                }
+                let core_freq = Platform.ks_power_tier_core_freq_mhz(tier, ci)
+                if core_freq > 0u32 {
+                    freq_mhz = Option<u32>.Some(core_freq)
+                }
+            }
+        }
+        cores.push(CoreReading {
+            kind: slot.kind,
+            label: slot.label(),
+            temp_c,
+            usage_pct,
+            freq_mhz,
+            keys: slot.keys.clone(),
+        })
+        i += 1u64
+    }
+    let (processes, process_total) = collect_processes()
+    let mem_total = Platform.ks_sys_u64(0)
+    let mem_used = Platform.ks_mem_used()
+    let swap_used = Platform.ks_mem_swap_used()
+    let fans = read_fans(s.session, s.fan_keys.clone())
+    let legacy_gpu = Platform.ks_gpu_usage_x1000()
+    let power_gpu = if power_ok { Platform.ks_power_gpu_usage_x1000() } else { -1i32 }
+    let gpu_usage_available: bool = power_gpu >= 0i32 || legacy_gpu >= 0i32
+    let gpu_usage: f32 = if power_gpu >= 0i32 {
+        power_gpu.to_f32() / 1000.0
+    } else if legacy_gpu >= 0i32 {
+        legacy_gpu.to_f32() / 1000.0
+    } else {
+        0.0
+    }
+    let gpu_freq_mhz: u32 = if power_ok { Platform.ks_power_freq_mhz(1) } else { 0u32 }
+    let pressure_raw = Platform.ks_mem_pressure_pct()
+    let mem_pressure_pct: Option<f32> = if pressure_raw >= 0i32 { Option<f32>.Some(pressure_raw.to_f32()) } else { Option<f32>.None }
+
+    let cpu_w: Option<f32> = if power_ok { power_w_option(0) } else { Option<f32>.None }
+    let gpu_w: Option<f32> = if power_ok { power_w_option(1) } else { Option<f32>.None }
+    let ane_w: Option<f32> = if power_ok { power_w_option(2) } else { Option<f32>.None }
+    let ram_w: Option<f32> = if power_ok { power_w_option(3) } else { Option<f32>.None }
+    let chip_w: Option<f32> = if power_ok { power_w_option(4) } else { Option<f32>.None }
+    let sys_w: Option<f32> = if power_ok { power_w_option(5) } else { sys_smc }
+    let display_w: Option<f32> = if power_ok { smc_display_power(s.session) } else { Option<f32>.None }
+    let dc_in_w: Option<f32> = if power_ok { smc_read_float(s.session, "PDTR") } else { Option<f32>.None }
+    let perf_freq: Option<u32> = if power_ok { freq_option(Platform.ks_power_freq_mhz(2)) } else { Option<u32>.None }
+    let eff_freq: Option<u32> = if power_ok { freq_option(Platform.ks_power_freq_mhz(3)) } else { Option<u32>.None }
+    let super_freq: Option<u32> = if power_ok { freq_option(Platform.ks_power_freq_mhz(4)) } else { Option<u32>.None }
+    let power = PowerReading {
+        cpu_w,
+        gpu_w,
+        ane_w,
+        ram_w,
+        chip_w,
+        sys_w,
+        display_w,
+        dc_in_w,
+        cpu_usage,
+        gpu_usage,
+        gpu_usage_available,
+        cpu_freq_mhz,
+        gpu_freq_mhz,
+        perf_freq_mhz: perf_freq,
+        eff_freq_mhz: eff_freq,
+        super_freq_mhz: super_freq,
+        mem_used,
+        mem_total,
+        swap_used,
+        mem_pressure_pct,
+        battery_percent,
+        battery_charging: Platform.ks_battery(1) != 0i32,
+        battery_plugged,
+        fans,
+    }
+    let sensor_total = report.sensors.len()
+    let cores_n = cores.len()
+    let snap = Snapshot {
+        seq,
+        tick_ms: 1000u64,
+        chip: ChipInfo {
+            brand: s.brand.clone(),
+            model: s.model.clone(),
+            memory_gb: s.memory_gb,
+            cores: cores_n,
+            gpu_cores: s.gpu_cores,
+            core_gaps: s.core_gaps.clone(),
+        },
+        general_c: report.general_c,
+        cpu_c: report.cpu_c,
+        gpu_c: report.gpu_c,
+        status,
+        pressure,
+        groups: report.groups,
+        cores,
+        sensors: report.sensors,
+        sensor_total,
+        power,
+        processes,
+        process_total,
+        warnings: s.warnings.clone(),
+    }
+    let next = Sampler {
+        session: s.session,
+        catalog: s.catalog,
+        core_map: s.core_map,
+        brand: s.brand,
+        model: s.model,
+        memory_gb: s.memory_gb,
+        gpu_cores: s.gpu_cores,
+        core_gaps: s.core_gaps,
+        tiers: s.tiers,
+        fan_keys: s.fan_keys,
+        ram_keys: s.ram_keys,
+        is_vm: s.is_vm,
+        last_status: status,
+        seq,
+        spike: next_spike,
+        last_sample_ms: now_ms,
+        empty_streak: s.empty_streak,
+        reconnect_cooldown: s.reconnect_cooldown,
+        warnings: s.warnings,
+    }
+    (snap, next)
+}
+
+pub fn process_matches(name: str, pid: u64, query: str) -> bool {
+    if query == "" { return true }
+    let q = std.text.lower(query.clone())
+    if std.text.lower(name).contains(q) { return true }
+    "${pid}".contains(query)
+}
+
+pub enum ActiveSampler {
+    Mac(Sampler),
+    Linux(LinuxSampler),
+}
+
+pub fn active_sampler_open() -> Option<ActiveSampler> needs { Platform, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        match sampler_open() {
+            .Some(s) => .Some(ActiveSampler.Mac(s))
+            .None => .None
+        }
+    } else if std.os.target() is .Linux {
+        match linux_sampler_open() {
+            .Some(s) => .Some(ActiveSampler.Linux(s))
+            .None => .None
+        }
+    } else {
+        .None
+    }
+}
+
+pub fn ActiveSampler.collect(move a: ActiveSampler) -> (Snapshot, ActiveSampler) needs { Platform, std.sys.Fs, std.sys.Clock } {
+    match a {
+        .Mac(s) => {
+            let (snap, next) = s.collect()
+            (snap, ActiveSampler.Mac(next))
+        }
+        .Linux(s) => {
+            let (snap, next) = s.collect()
+            (snap, ActiveSampler.Linux(next))
+        }
+    }
+}
+
+pub fn ActiveSampler.close(move a: ActiveSampler) needs { Platform } {
+    match a {
+        .Mac(s) => {
+            if s.session.handle > 0i32 { smc_close(s.session) }
+            Platform.ks_power_close()
+        }
+        .Linux(_) => {}
+    }
+}

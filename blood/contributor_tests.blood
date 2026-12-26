@@ -1,0 +1,82 @@
+namespace kitsara
+
+test "contributor request parse accepts 202 ok and maps errors" {
+    match parse_request_outcome(202u64, "{\"ok\":true}".clone()) {
+        .Sent => {}
+        .Err { .. } => assert false
+    }
+    match parse_request_outcome(202u64, "not json".clone()) {
+        .Sent => assert false
+        .Err { error } => assert error is .InvalidResponse
+    }
+    match parse_request_outcome(400u64, "{\"error\":\"invalid_email\"}".clone()) {
+        .Sent => assert false
+        .Err { error } => assert error is .InvalidEmail
+    }
+    match parse_request_outcome(429u64, "{\"error\":\"rate_limited\"}".clone()) {
+        .Sent => assert false
+        .Err { error } => assert error is .RateLimited
+    }
+    match parse_request_outcome(503u64, "{\"error\":\"delivery_unavailable\"}".clone()) {
+        .Sent => assert false
+        .Err { error } => assert error is .DeliveryUnavailable
+    }
+    match parse_request_outcome(500u64, "".clone()) {
+        .Sent => assert false
+        .Err { error } => assert error is .Server
+    }
+}
+
+test "contributor verify parse handles contributor, invalid code and errors" {
+    match parse_verify_outcome(200u64, "{\"contributor\":true}".clone()) {
+        .Contributor => {}
+        _ => assert false
+    }
+    match parse_verify_outcome(200u64, "{\"contributor\":false}".clone()) {
+        .Contributor => assert false
+        .InvalidCode => assert false
+        .Err { error } => assert error is .InvalidResponse
+    }
+    match parse_verify_outcome(401u64, "{\"error\":\"invalid_code\"}".clone()) {
+        .Contributor => assert false
+        .InvalidCode => {}
+        .Err { .. } => assert false
+    }
+    match parse_verify_outcome(400u64, "{\"error\":\"invalid_request\"}".clone()) {
+        .Contributor => assert false
+        .InvalidCode => assert false
+        .Err { error } => assert error is .RequestFailed
+    }
+    match parse_verify_outcome(429u64, "{\"error\":\"rate_limited\"}".clone()) {
+        .Contributor => assert false
+        .InvalidCode => assert false
+        .Err { error } => assert error is .RateLimited
+    }
+}
+
+test "contributor input normalizes email and keeps six digits" {
+    assert normalize_email("  Owner@Example.COM ".clone()) == "owner@example.com"
+    assert sanitize_contributor_code("12a3-4567".clone()) == "123456"
+    assert sanitize_contributor_code("12".clone()) == "12"
+    assert friendly_contributor_error(.InvalidCode).contains("wrong or has expired")
+}
+
+test "contributor site URL accepts https and loopback http only" {
+    match validate_site_url("https://kitsara.app/".clone()) {
+        .Some(url) => assert url == "https://kitsara.app"
+        .None => assert false
+    }
+    match validate_site_url("http://localhost:4321/".clone()) {
+        .Some(url) => assert url == "http://localhost:4321"
+        .None => assert false
+    }
+    match validate_site_url("http://127.0.0.1:4321".clone()) {
+        .Some(_) => {}
+        .None => assert false
+    }
+    assert validate_site_url("http://kitsara.app".clone()) is .None
+    assert validate_site_url("https://user@kitsara.app".clone()) is .None
+    assert validate_site_url("https://kitsara.app?x=1".clone()) is .None
+    assert validate_site_url("ftp://kitsara.app".clone()) is .None
+    assert validate_site_url("".clone()) is .None
+}

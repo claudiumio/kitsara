@@ -1,0 +1,489 @@
+namespace kitsara
+
+fn write_fixture(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path.clone()) catch { std.NotFound { .. } => "" }
+    if parent != "" {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    std.sys.Fs.write(path, std.bytes.of_str(content))?
+}
+
+test "linux drivers group into sensor categories" {
+    assert linux_chip_group("k10temp".clone()) is .Cpu
+    assert linux_chip_group("coretemp".clone()) is .Cpu
+    assert linux_chip_group("amdgpu".clone()) is .Gpu
+    assert linux_chip_group("nvme".clone()) is .Ssd
+    assert linux_chip_group("acpitz".clone()) is .Board
+    assert linux_chip_group("nct6775".clone()) is .Board
+    assert linux_chip_group("totally_unknown".clone()) is .Other
+}
+
+test "linux cpu labels name cores and packages" {
+    let core = linux_cpu_site(Option<str>.Some("Core 6".clone()))
+    match core {
+        .Core(index) => assert index == 6u64
+        _ => assert false
+    }
+    let pkg = linux_cpu_site(Option<str>.Some("Package id 0".clone()))
+    assert pkg is .Package
+    assert linux_cpu_site(Option<str>.Some("Tctl".clone())) is .Package
+    assert linux_cpu_site(Option<str>.Some("Tccd1".clone())) is .Package
+    assert linux_cpu_site(Option<str>.Some("edge".clone())) is .None
+    assert linux_cpu_site(Option<str>.None) is .None
+}
+
+test "linux hwmon layout becomes named channels" {
+    provide { std.sys.MemFs } {
+        write_fixture("/hwmon/hwmon0/name".clone(), "coretemp\n".clone())?
+        write_fixture("/hwmon/hwmon0/temp1_input".clone(), "45000\n".clone())?
+        write_fixture("/hwmon/hwmon0/temp1_label".clone(), "Package id 0\n".clone())?
+        write_fixture("/hwmon/hwmon0/temp2_input".clone(), "44000\n".clone())?
+        write_fixture("/hwmon/hwmon0/temp2_label".clone(), "Core 0\n".clone())?
+        write_fixture("/hwmon/hwmon0/fan1_input".clone(), "1200\n".clone())?
+        write_fixture("/hwmon/hwmon0/fan1_label".clone(), "Left fan\n".clone())?
+        write_fixture("/hwmon/hwmon1/name".clone(), "amdgpu\n".clone())?
+        write_fixture("/hwmon/hwmon1/temp1_input".clone(), "52000\n".clone())?
+        write_fixture("/hwmon/hwmon1/temp1_label".clone(), "edge\n".clone())?
+        write_fixture("/hwmon/hwmon1/power1_average".clone(), "1500000\n".clone())?
+        write_fixture("/hwmon/hwmon1/freq1_input".clone(), "1200000000\n".clone())?
+        write_fixture("/hwmon/hwmon2/name".clone(), "nvme\n".clone())?
+        write_fixture("/hwmon/hwmon2/temp1_input".clone(), "38000\n".clone())?
+        write_fixture("/drm/card0/device/gpu_busy_percent".clone(), "37\n".clone())?
+        write_fixture("/drm/card0-DP-1/device/gpu_busy_percent".clone(), "99\n".clone())?
+        let sensors = linux_scan_sensors_from("/hwmon".clone(), "/drm".clone())
+        assert sensors.temps.len() == 4u64
+        assert sensors.temps[0u64].key == "hwmon:coretemp#hwmon0:temp1"
+        assert sensors.temps[0u64].site is .Package
+        assert sensors.temps[1u64].site is .Core(_)
+        assert sensors.temps[1u64].group is .Cpu
+        assert sensors.temps[2u64].group is .Gpu
+        assert sensors.temps[3u64].group is .Ssd
+        assert sensors.fans.len() == 1u64
+        assert sensors.fans[0u64].name == "Left fan"
+        assert sensors.powers.len() == 1u64
+        assert sensors.powers[0u64].chip == "amdgpu"
+        match sensors.gpu_freq {
+            .Some(p) => assert p == "/hwmon/hwmon1/freq1_input"
+            .None => assert false
+        }
+        match sensors.gpu_busy {
+            .Some(p) => assert p == "/drm/card0/device/gpu_busy_percent"
+            .None => assert false
+        }
+    }
+}
+
+test "linux thermal zones fall back to cpu zone and derive pressure" {
+    let nominal = LinuxZone {
+        kind: "x86_pkg_temp".clone(), temp_c: Option<f32>.Some(60.0),
+        passive_c: Option<f32>.Some(95.0), critical_c: Option<f32>.Some(100.0),
+    }
+    let temp = match nominal.temp_c { .Some(v) => v, .None => 0.0 }
+    assert linux_pressure_for(temp, nominal.clone(), true) is .Nominal
+    let warm = LinuxZone {
+        kind: "x86_pkg_temp".clone(), temp_c: Option<f32>.Some(92.0),
+        passive_c: Option<f32>.Some(95.0), critical_c: Option<f32>.Some(100.0),
+    }
+    assert linux_pressure_for(92.0, warm.clone(), true) is .Moderate
+    let heavy = LinuxZone {
+        kind: "x86_pkg_temp".clone(), temp_c: Option<f32>.Some(95.0),
+        passive_c: Option<f32>.Some(95.0), critical_c: Option<f32>.Some(100.0),
+    }
+    assert linux_pressure_for(95.0, heavy.clone(), true) is .Heavy
+    let critical = LinuxZone {
+        kind: "x86_pkg_temp".clone(), temp_c: Option<f32>.Some(98.0),
+        passive_c: Option<f32>.Some(95.0), critical_c: Option<f32>.Some(100.0),
+    }
+    assert linux_pressure_for(98.0, critical.clone(), true) is .Trapping
+    let bare = LinuxZone {
+        kind: "x86_pkg_temp".clone(), temp_c: Option<f32>.Some(55.0),
+        passive_c: Option<f32>.None, critical_c: Option<f32>.None,
+    }
+    assert linux_pressure_for(55.0, bare.clone(), false) is .Unknown
+    provide { std.sys.MemFs } {
+        write_fixture("/thermal/thermal_zone0/type".clone(), "acpitz\n".clone())?
+        write_fixture("/thermal/thermal_zone0/temp".clone(), "41500\n".clone())?
+        write_fixture("/thermal/thermal_zone1/type".clone(), "x86_pkg_temp\n".clone())?
+        write_fixture("/thermal/thermal_zone1/temp".clone(), "62000\n".clone())?
+        let zones = linux_read_thermal_from("/thermal".clone())
+        assert zones.len() == 2u64
+        let cpu = linux_cpu_zone_c(zones)
+        match cpu {
+            .Some(v) => assert v == 62.0
+            .None => assert false
+        }
+        let (temp, level) = linux_read_thermal("/thermal".clone())
+        match temp {
+            .Some(v) => assert v == 62.0
+            .None => assert false
+        }
+        assert level is .Unknown
+    }
+}
+
+test "linux core list keeps sparse and multi-socket slots" {
+    let sensors = LinuxSensors {
+        temps: [
+            LinuxTempChannel { key: "a".clone(), chip: "coretemp".clone(), device: "hwmon0".clone(), group: .Cpu, label: Option<str>.Some("Core 0".clone()), input: "/a".clone(), site: .Core(0u64) },
+            LinuxTempChannel { key: "b".clone(), chip: "coretemp".clone(), device: "hwmon0".clone(), group: .Cpu, label: Option<str>.Some("Core 1".clone()), input: "/b".clone(), site: .Core(1u64) },
+            LinuxTempChannel { key: "c".clone(), chip: "coretemp".clone(), device: "hwmon0".clone(), group: .Cpu, label: Option<str>.Some("Core 6".clone()), input: "/c".clone(), site: .Core(6u64) },
+        ],
+        fans: [],
+        powers: [],
+        gpu_busy: Option<str>.None,
+        gpu_freq: Option<str>.None,
+    }
+    let temps: Vec<(str, f32)> = [
+        ("a".clone(), 50.0), ("b".clone(), 55.0), ("c".clone(), 60.0),
+    ]
+    let usage: Vec<f32> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5]
+    let freq: Vec<u32> = [1000u32, 1100u32, 1200u32, 1300u32, 1400u32, 1500u32, 4200u32]
+    let cores = linux_core_list(sensors.clone(), 4u64, 1u64, temps.clone(), usage.clone(), freq.clone(), [])
+    assert cores.len() == 7u64
+    assert cores[6u64].label == "Core 6"
+    match cores[6u64].temp_c { .Some(v) => assert v == 60.0, .None => assert false }
+    match cores[6u64].usage_pct { .Some(v) => assert v == 0.5, .None => assert false }
+    match cores[6u64].freq_mhz { .Some(v) => assert v == 4200u32, .None => assert false }
+    assert cores[2u64].temp_c is .None
+    assert cores[0u64].keys.len() == 1u64
+}
+
+test "linux core diodes separate sockets and do not double count package" {
+    let single = LinuxSensors {
+        temps: [
+            LinuxTempChannel { key: "pkg".clone(), chip: "coretemp".clone(), device: "hwmon0".clone(), group: .Cpu, label: Option<str>.Some("Package id 0".clone()), input: "/pkg".clone(), site: .Package },
+            LinuxTempChannel { key: "c0".clone(), chip: "coretemp".clone(), device: "hwmon0".clone(), group: .Cpu, label: Option<str>.Some("Core 0".clone()), input: "/c0".clone(), site: .Core(0u64) },
+            LinuxTempChannel { key: "c1".clone(), chip: "coretemp".clone(), device: "hwmon0".clone(), group: .Cpu, label: Option<str>.Some("Core 1".clone()), input: "/c1".clone(), site: .Core(1u64) },
+        ],
+        fans: [], powers: [], gpu_busy: Option<str>.None, gpu_freq: Option<str>.None,
+    }
+    let temps: Vec<(str, f32)> = [("pkg".clone(), 80.0), ("c0".clone(), 50.0), ("c1".clone(), 60.0)]
+    match linux_cpu_hwmon_c(single.clone(), temps.clone()) {
+        .Some(v) => assert v > 54.99 && v < 55.01
+        .None => assert false
+    }
+    let cores = linux_core_list(single.clone(), 2u64, 1u64, temps.clone(), [], [], [])
+    assert cores.len() == 2u64
+    match cores[0u64].temp_c { .Some(v) => assert v == 50.0, .None => assert false }
+    match cores[1u64].temp_c { .Some(v) => assert v == 60.0, .None => assert false }
+
+    let sockets = LinuxSensors {
+        temps: [
+            LinuxTempChannel { key: "a0".clone(), chip: "coretemp".clone(), device: "hwmon0".clone(), group: .Cpu, label: Option<str>.Some("Core 0".clone()), input: "/a0".clone(), site: .Core(0u64) },
+            LinuxTempChannel { key: "a1".clone(), chip: "coretemp".clone(), device: "hwmon0".clone(), group: .Cpu, label: Option<str>.Some("Core 1".clone()), input: "/a1".clone(), site: .Core(1u64) },
+            LinuxTempChannel { key: "b0".clone(), chip: "coretemp".clone(), device: "hwmon1".clone(), group: .Cpu, label: Option<str>.Some("Core 0".clone()), input: "/b0".clone(), site: .Core(0u64) },
+            LinuxTempChannel { key: "b1".clone(), chip: "coretemp".clone(), device: "hwmon1".clone(), group: .Cpu, label: Option<str>.Some("Core 1".clone()), input: "/b1".clone(), site: .Core(1u64) },
+        ],
+        fans: [], powers: [], gpu_busy: Option<str>.None, gpu_freq: Option<str>.None,
+    }
+    let s_temps: Vec<(str, f32)> = [
+        ("a0".clone(), 44.0), ("a1".clone(), 45.0), ("b0".clone(), 55.0), ("b1".clone(), 56.0),
+    ]
+    let s_cores = linux_core_list(sockets.clone(), 4u64, 1u64, s_temps.clone(), [], [], [])
+    assert s_cores.len() == 4u64
+    match s_cores[2u64].temp_c { .Some(v) => assert v == 55.0, .None => assert false }
+    match s_cores[3u64].temp_c { .Some(v) => assert v == 56.0, .None => assert false }
+    assert s_cores[2u64].label == "Core 2"
+    assert s_cores[2u64].keys.len() == 1u64
+    let gaps = linux_core_gaps(s_cores.clone())
+    assert gaps.is_empty()
+}
+
+test "linux rapl counters convert energy to watts safely" {
+    match linux_watts_from(1000000u64, 51000000u64, 4294967296u64, 1.0) {
+        .Some(w) => assert w > 49.99 && w < 50.01
+        .None => assert false
+    }
+    assert linux_watts_from(39000u64, 1000u64, 40000u64, 1.0) is .None
+    assert linux_watts_from(39000u64, 1000u64, 4294967296u64, 1.0) is .None
+    match linux_watts_from(4294967296u64 - 40000000u64, 10000000u64, 4294967296u64, 1.0) {
+        .Some(w) => assert w > 49.99 && w < 50.01
+        .None => assert false
+    }
+    assert linux_watts_from(0u64, 5000000000u64, 4294967296u64, 1.0) is .None
+    assert linux_watts_from(0u64, 1000u64, 4294967296u64, 0.0) is .None
+    provide { std.sys.MemFs } {
+        write_fixture("/powercap/intel-rapl:0/energy_uj".clone(), "1000000\n".clone())?
+        write_fixture("/powercap/intel-rapl:0/max_energy_range_uj".clone(), "4294967296\n".clone())?
+        write_fixture("/powercap/intel-rapl:0:0/energy_uj".clone(), "999\n".clone())?
+        let packages = linux_detect_rapl_from("/powercap".clone())
+        assert packages.len() == 1u64
+        let (first, next) = linux_rapl_step(packages, 1000u64)
+        assert first is .None
+        assert next[0u64].has_last
+        std.sys.Fs.write("/powercap/intel-rapl:0/energy_uj".clone(), std.bytes.of_str("51000000\n".clone()))?
+        let (second, next2) = linux_rapl_step(next, 2000u64)
+        match second {
+            .Some(w) => assert w > 49.99 && w < 50.01
+            .None => assert false
+        }
+        let (steady, next3) = linux_rapl_step(next2, 3000u64)
+        match steady {
+            .Some(w) => assert w == 0.0
+            .None => assert false
+        }
+        let _ = next3
+        write_fixture("/powercap/intel-rapl:1/energy_uj".clone(), "1000000\n".clone())?
+        write_fixture("/powercap/intel-rapl:1/max_energy_range_uj".clone(), "4294967296\n".clone())?
+        std.sys.Fs.write("/powercap/intel-rapl:0/energy_uj".clone(), std.bytes.of_str("1000000\n".clone()))?
+        write_fixture("/powercap/intel-rapl:1/energy_uj".clone(), "1000000\n".clone())?
+        let two = linux_detect_rapl_from("/powercap".clone())
+        assert two.len() == 2u64
+        let (total, next_two) = linux_rapl_step(two, 1000u64)
+        assert total is .None
+        std.sys.Fs.write("/powercap/intel-rapl:0/energy_uj".clone(), std.bytes.of_str("51000000\n".clone()))?
+        std.sys.Fs.write("/powercap/intel-rapl:1/energy_uj".clone(), std.bytes.of_str("51000000\n".clone()))?
+        let (next_total, _) = linux_rapl_step(next_two, 2000u64)
+        match next_total {
+            .Some(w) => assert w > 99.99 && w < 100.01
+            .None => assert false
+        }
+        let empty = linux_rapl_warning([])
+        match empty {
+            .Some(w) => assert w.contains("no RAPL package energy counter")
+            .None => assert false
+        }
+        let unreadable = linux_detect_rapl_from("/missing".clone())
+        assert unreadable.is_empty()
+    }
+}
+
+test "linux gpu busy percent stays on 0..100 scale" {
+    provide { std.sys.MemFs } {
+        write_fixture("/busy".clone(), "37\n".clone())?
+        write_fixture("/busy-high".clone(), "150\n".clone())?
+        match linux_gpu_usage_from(Option<str>.Some("/busy".clone())) {
+            .Some(v) => assert v == 37.0
+            .None => assert false
+        }
+        match linux_gpu_usage_from(Option<str>.Some("/busy-high".clone())) {
+            .Some(v) => assert v == 100.0
+            .None => assert false
+        }
+        assert linux_gpu_usage_from(Option<str>.None) is .None
+        assert linux_gpu_usage_from(Option<str>.Some("/missing".clone())) is .None
+    }
+}
+
+test "linux thermal pressure reports worst readable zone" {
+    provide { std.sys.MemFs } {
+        write_fixture("/thermal/thermal_zone0/type".clone(), "acpitz\n".clone())?
+        write_fixture("/thermal/thermal_zone0/temp".clone(), "90000\n".clone())?
+        write_fixture("/thermal/thermal_zone0/trip_point_0_type".clone(), "passive\n".clone())?
+        write_fixture("/thermal/thermal_zone0/trip_point_0_temp".clone(), "100000\n".clone())?
+        write_fixture("/thermal/thermal_zone1/type".clone(), "x86_pkg_temp\n".clone())?
+        write_fixture("/thermal/thermal_zone1/temp".clone(), "85000\n".clone())?
+        write_fixture("/thermal/thermal_zone1/trip_point_0_type".clone(), "passive\n".clone())?
+        write_fixture("/thermal/thermal_zone1/trip_point_0_temp".clone(), "80000\n".clone())?
+        let (temp, level) = linux_read_thermal("/thermal".clone())
+        match temp {
+            .Some(v) => assert v == 90.0
+            .None => assert false
+        }
+        assert level is .Heavy
+        std.sys.Fs.write("/thermal/thermal_zone1/temp".clone(), std.bytes.of_str("68000\n".clone()))?
+        std.sys.Fs.write("/thermal/thermal_zone1/trip_point_0_type".clone(), std.bytes.of_str("critical\n".clone()))?
+        std.sys.Fs.write("/thermal/thermal_zone1/trip_point_0_temp".clone(), std.bytes.of_str("70000\n".clone()))?
+        let (temp2, level2) = linux_read_thermal("/thermal".clone())
+        match temp2 {
+            .Some(v) => assert v == 90.0
+            .None => assert false
+        }
+        assert level2 is .Trapping
+    }
+}
+
+test "linux cpu topology maps non-adjacent smt siblings to one core" {
+    provide { std.sys.MemFs } {
+        let ci: u64 = 0u64
+        while ci < 8u64 {
+            let core = if ci < 4u64 { ci } else { ci - 4u64 }
+            write_fixture("/cpu/cpu${ci}/topology/physical_package_id".clone(), "0\n".clone())?
+            write_fixture("/cpu/cpu${ci}/topology/core_id".clone(), "${core}\n".clone())?
+            ci += 1u64
+        }
+        let slots = linux_cpu_core_slots("/cpu".clone(), 8u64, 2u64)
+        assert slots.len() == 8u64
+        assert slots[0u64] == 0u64
+        assert slots[1u64] == 1u64
+        assert slots[4u64] == 0u64
+        assert slots[5u64] == 1u64
+        assert slots[7u64] == 3u64
+        write_fixture("/cpu3/cpu0/topology/physical_package_id".clone(), "0\n".clone())?
+        write_fixture("/cpu3/cpu0/topology/core_id".clone(), "0\n".clone())?
+        write_fixture("/cpu3/cpu1/topology/physical_package_id".clone(), "0\n".clone())?
+        write_fixture("/cpu3/cpu1/topology/core_id".clone(), "1\n".clone())?
+        write_fixture("/cpu3/cpu2/topology/physical_package_id".clone(), "1\n".clone())?
+        write_fixture("/cpu3/cpu2/topology/core_id".clone(), "0\n".clone())?
+        write_fixture("/cpu3/cpu3/topology/physical_package_id".clone(), "1\n".clone())?
+        write_fixture("/cpu3/cpu3/topology/core_id".clone(), "1\n".clone())?
+        let multi = linux_cpu_core_slots("/cpu3".clone(), 4u64, 1u64)
+        assert multi.len() == 4u64
+        assert multi[0u64] == 0u64
+        assert multi[1u64] == 1u64
+        assert multi[2u64] == 2u64
+        assert multi[3u64] == 3u64
+        let fallback = linux_cpu_core_slots("/missing".clone(), 4u64, 2u64)
+        assert fallback.len() == 4u64
+        assert fallback[0u64] == 0u64
+        assert fallback[1u64] == 0u64
+        assert fallback[2u64] == 1u64
+        assert fallback[3u64] == 1u64
+        let sensors = LinuxSensors {
+            temps: [], fans: [], powers: [],
+            gpu_busy: Option<str>.None, gpu_freq: Option<str>.None,
+        }
+        let usage: Vec<f32> = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0]
+        let freq: Vec<u32> = [1000u32, 1100u32, 1200u32, 1300u32, 2000u32, 2100u32, 2200u32, 2300u32]
+        let cores = linux_core_list(sensors, 4u64, 2u64, [], usage, freq, slots)
+        assert cores.len() == 4u64
+        match cores[0u64].usage_pct { .Some(v) => assert v == 30.0, .None => assert false }
+        match cores[0u64].freq_mhz { .Some(v) => assert v == 2000u32, .None => assert false }
+        match cores[1u64].usage_pct { .Some(v) => assert v == 40.0, .None => assert false }
+        match cores[1u64].freq_mhz { .Some(v) => assert v == 2100u32, .None => assert false }
+        match cores[2u64].usage_pct { .Some(v) => assert v == 50.0, .None => assert false }
+        match cores[3u64].usage_pct { .Some(v) => assert v == 60.0, .None => assert false }
+    }
+}
+
+test "linux critical alerts toggle keeps mutable state" {
+    provide { Platform } {
+        if std.os.target() is .Linux {
+            assert Platform.ks_menubar_alerts_enabled() == 1i32
+            assert Platform.ks_menubar_toggle_alerts() == 0i32
+            assert Platform.ks_menubar_alerts_enabled() == 0i32
+            assert Platform.ks_menubar_toggle_alerts() == 1i32
+            assert Platform.ks_menubar_alerts_enabled() == 1i32
+        }
+    }
+}
+
+test "linux trash EXDEV removes only copied entries" {
+    provide { Platform, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if std.os.target() is .Linux {
+            let shm = "/dev/shm".clone()
+            if std.sys.Fs.exists(shm.clone())? {
+                let home = match std.sys.Env.var("HOME".clone()) {
+                    .Some(v) => v
+                    .None => "".clone()
+                }
+                let xdg = match std.sys.Env.var("XDG_DATA_HOME".clone()) {
+                    .Some(v) => v
+                    .None => "".clone()
+                }
+                let trash_base = if xdg.starts_with("/") { xdg.clone() } else { join_path(home.clone(), ".local/share".clone()) }
+                let trash_root = join_path(trash_base.clone(), "Trash".clone())
+                let base_dir = if xdg.starts_with("/") && std.sys.Fs.exists(xdg.clone())? { xdg.clone() } else { home.clone() }
+                let separate = if base_dir != "" && std.sys.Fs.exists(base_dir.clone())? {
+                    let a = std.sys.Fs.stat(shm.clone())?
+                    let b = std.sys.Fs.stat(base_dir.clone())?
+                    a.dev != b.dev && b.dev != 0u64
+                } else {
+                    false
+                }
+                if separate {
+                    let t = std.r#test.TempDir.new_in(shm.clone(), "kitsara-exdev".clone())?
+                    let src = t.path().clone()
+                    defer std.r#test.TempDir.close_quiet(move t)
+                    let h = std.r#test.TempDir.new_in("/tmp".clone(), "kitsara-helper".clone())?
+                    let helper_dir = h.path().clone()
+                    defer std.r#test.TempDir.close_quiet(move h)
+                    let d0 = join_path(src.clone(), "d0".clone())
+                    let d1 = join_path(src.clone(), "d1".clone())
+                    std.sys.Fs.make_dir_all(d0.clone())?
+                    std.sys.Fs.make_dir_all(d1.clone())?
+                    let mk = std.sys.command("/bin/sh")
+                    std.sys.arg(mut mk, "-c")
+                    std.sys.arg(mut mk, r#"set -e; i=0; while [ $i -lt 10000 ]; do : > "$1/d0/f$i"; : > "$1/d1/f$i"; i=$((i+1)); done"#)
+                    std.sys.arg(mut mk, "sh")
+                    std.sys.arg(mut mk, src.clone())
+                    let mk_out = std.sys.Process.run_status(mk)?
+                    assert mk_out.status is std.sys.Exit.Code { code: 0u8 }
+                    let script_path = join_path(helper_dir.clone(), "helper.sh".clone())
+                    let script = r#"#!/bin/sh
+set -e
+src="$1"
+first0=$(ls -U "$src/d0" | head -n 1)
+last0=$(ls -U "$src/d0" | tail -n 1)
+first1=$(ls -U "$src/d1" | head -n 1)
+last1=$(ls -U "$src/d1" | tail -n 1)
+: > "$src/helper.ready"
+while [ -e "$src/d0/$first0" ] && [ -e "$src/d0/$last0" ] && [ -e "$src/d1/$first1" ] && [ -e "$src/d1/$last1" ]; do :; done
+if [ ! -e "$src/d0/$first0" ] || [ ! -e "$src/d0/$last0" ]; then
+  : > "$src/d1/new.txt"
+else
+  : > "$src/d0/new.txt"
+fi
+: > "$src/helper.done"
+"#
+                    std.sys.write_text(script_path.clone(), script.clone())?
+                    let launch = std.sys.command("/bin/sh")
+                    std.sys.arg(mut launch, "-c")
+                    std.sys.arg(mut launch, "nohup /bin/sh ${script_path} ${src} >/dev/null 2>&1 &".clone())
+                    let _ = std.sys.Process.run_status(launch)?
+                    let ready = join_path(src.clone(), "helper.ready".clone())
+                    let done = join_path(src.clone(), "helper.done".clone())
+                    let wait_cmd = std.sys.command("/bin/sh")
+                    std.sys.arg(mut wait_cmd, "-c")
+                    std.sys.arg(mut wait_cmd, r#"i=0; while [ ! -e "$1" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i+1)); done; [ -e "$1" ]"#)
+                    std.sys.arg(mut wait_cmd, "sh")
+                    std.sys.arg(mut wait_cmd, ready.clone())
+                    let ready_out = std.sys.Process.run_status(wait_cmd)?
+                    assert ready_out.status is std.sys.Exit.Code { code: 0u8 }
+                    let dest: [u8; 1024] = [0u8; 1024]
+                    let _ = Platform.ks_trash_path_out(std.bytes.of_str(src.clone()), mut dest)
+                    let wait_done = std.sys.command("/bin/sh")
+                    std.sys.arg(mut wait_done, "-c")
+                    std.sys.arg(mut wait_done, r#"i=0; while [ ! -e "$1" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i+1)); done; [ -e "$1" ]"#)
+                    std.sys.arg(mut wait_done, "sh")
+                    std.sys.arg(mut wait_done, done.clone())
+                    let done_out = std.sys.Process.run_status(wait_done)?
+                    assert done_out.status is std.sys.Exit.Code { code: 0u8 }
+                    let new0 = std.sys.Fs.exists(join_path(d0.clone(), "new.txt".clone()))?
+                    let new1 = std.sys.Fs.exists(join_path(d1.clone(), "new.txt".clone()))?
+                    assert new0 || new1
+                    assert !std.sys.Fs.exists(join_path(d0.clone(), "f0".clone()))?
+                    assert !std.sys.Fs.exists(join_path(d1.clone(), "f0".clone()))?
+                    let leaf = ""
+                    for part in src.clone().split("/".clone()).view_of() {
+                        if part != "" { leaf = part.clone() }
+                    }
+                    let trash_copy = join_path(trash_root.clone(), join_path("files".clone(), leaf.clone()))
+                    let info = join_path(trash_root.clone(), join_path("info".clone(), "${leaf}.trashinfo".clone()))
+                    assert std.sys.Fs.exists(join_path(join_path(trash_copy.clone(), "d0".clone()), "f0".clone()))?
+                    if std.sys.Fs.exists(trash_copy.clone())? { std.sys.Fs.remove_tree(trash_copy)? }
+                    if std.sys.Fs.exists(info.clone())? { std.sys.Fs.remove(info)? }
+                }
+            }
+        }
+    }
+}
+
+test "linux platform counters and sampler collect on this machine" {
+    provide { Platform, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live, std.sys.SystemFs } {
+        if std.os.target() is .Linux {
+            assert Platform.ks_sys_u64(1) >= 1u64
+            assert Platform.ks_sys_u64(0) > 0u64
+            let cpus = Platform.ks_cpu_refresh()
+            assert cpus >= 1i32
+            assert Platform.ks_cpu_total_x1000() <= 100000u32
+            let _ = Platform.ks_proc_refresh()
+            let _ = Platform.ks_proc_refresh()
+            let _ = Platform.ks_mem_used()
+            let _ = Platform.ks_mem_swap_used()
+            let _ = Platform.ks_mem_pressure_pct()
+            let _ = Platform.ks_battery(0)
+            let sampler = linux_sampler_open()
+            match sampler {
+                .Some(s) => {
+                    let (first, next) = s.collect()
+                    assert first.seq == 1u64
+                    assert first.power.mem_total > 0u64
+                    let (second, _) = next.collect()
+                    assert second.seq == 2u64
+                }
+                .None => assert false
+            }
+        }
+    }
+}
