@@ -2,7 +2,7 @@
 
 Temperatura do computador na barra de menus, para macOS (Apple Silicon) e Linux. O nome vem da raposa fennec: as orelhas grandes funcionam como radiadores de calor.
 
-O app é escrito na linguagem **Blood**. Código, plataformas, dados e pendências estão em [`blood/README.md`](blood/README.md).
+Versão **0.1.0**. O app é escrito na linguagem **Blood**. Código, plataformas, dados e pendências estão em [`blood/README.md`](blood/README.md), e a licença é [MIT](LICENSE).
 
 ## O que faz
 
