@@ -638,8 +638,12 @@ void ks_menubar_set_title(const uint8_t *ptr, uint64_t len, uint8_t r, uint8_t g
     (void)ptr; (void)len; (void)r; (void)g; (void)b; (void)a;
 }
 void ks_menubar_set_icon(int32_t set, int32_t frame) { (void)set; (void)frame; }
-int32_t ks_menubar_alerts_enabled(void) { return 1; }
-int32_t ks_menubar_toggle_alerts(void) { return 1; }
+static int32_t g_alerts_enabled = 1;
+int32_t ks_menubar_alerts_enabled(void) { return g_alerts_enabled; }
+int32_t ks_menubar_toggle_alerts(void) {
+    g_alerts_enabled = g_alerts_enabled ? 0 : 1;
+    return g_alerts_enabled;
+}
 int32_t ks_menubar_poll(void) { return 0; }
 void ks_app_activate(void) {}
 
@@ -756,7 +760,38 @@ static int ks_trash_encode_path(const char *path, char *out, size_t cap) {
     return 0;
 }
 
-static int ks_copy_tree(const char *src, const char *dst, int depth) {
+typedef struct {
+    char path[PATH_MAX];
+    int is_dir;
+    dev_t dev;
+    ino_t ino;
+} ks_copied_entry;
+
+typedef struct {
+    ks_copied_entry *items;
+    size_t len;
+    size_t cap;
+} ks_copy_log;
+
+static int ks_copy_log_push(ks_copy_log *log, const char *path, const struct stat *st) {
+    if (log->len == log->cap) {
+        size_t next = log->cap == 0 ? 64 : log->cap * 2;
+        ks_copied_entry *grown = realloc(log->items, next * sizeof(*grown));
+        if (grown == NULL) { return -1; }
+        log->items = grown;
+        log->cap = next;
+    }
+    size_t n = strlen(path);
+    if (n >= sizeof(log->items[0].path)) { return -1; }
+    ks_copied_entry *entry = &log->items[log->len++];
+    memcpy(entry->path, path, n + 1);
+    entry->is_dir = S_ISDIR(st->st_mode) ? 1 : 0;
+    entry->dev = st->st_dev;
+    entry->ino = st->st_ino;
+    return 0;
+}
+
+static int ks_copy_tree(const char *src, const char *dst, int depth, ks_copy_log *log) {
     if (depth > 64) { return -1; }
     struct stat st;
     if (lstat(src, &st) != 0) { return -1; }
@@ -765,10 +800,12 @@ static int ks_copy_tree(const char *src, const char *dst, int depth) {
         ssize_t n = readlink(src, target, sizeof(target) - 1);
         if (n < 0) { return -1; }
         target[n] = '\0';
-        return symlink(target, dst) == 0 ? 0 : -1;
+        if (symlink(target, dst) != 0) { return -1; }
+        return ks_copy_log_push(log, src, &st);
     }
     if (S_ISDIR(st.st_mode)) {
         if (mkdir(dst, st.st_mode & 07777) != 0) { return -1; }
+        if (ks_copy_log_push(log, src, &st) != 0) { return -1; }
         DIR *dir = opendir(src);
         if (dir == NULL) { return -1; }
         struct dirent *ent;
@@ -783,7 +820,7 @@ static int ks_copy_tree(const char *src, const char *dst, int depth) {
                 failed = 1;
                 break;
             }
-            if (ks_copy_tree(s_child, d_child, depth + 1) != 0) {
+            if (ks_copy_tree(s_child, d_child, depth + 1, log) != 0) {
                 failed = 1;
                 break;
             }
@@ -823,6 +860,33 @@ static int ks_copy_tree(const char *src, const char *dst, int depth) {
     }
     close(in);
     if (close(out) != 0) { failed = 1; }
+    if (failed) { return -1; }
+    return ks_copy_log_push(log, src, &st);
+}
+
+static int ks_remove_copied(const ks_copy_log *log) {
+    int failed = 0;
+    size_t i = log->len;
+    while (i > 0) {
+        i--;
+        const ks_copied_entry *entry = &log->items[i];
+        struct stat st;
+        if (lstat(entry->path, &st) != 0) {
+            if (errno == ENOENT) { continue; }
+            failed = 1;
+            continue;
+        }
+        if (st.st_dev != entry->dev || st.st_ino != entry->ino
+            || ((S_ISDIR(st.st_mode) != 0) != (entry->is_dir != 0))) {
+            failed = 1;
+            continue;
+        }
+        if (entry->is_dir) {
+            if (rmdir(entry->path) != 0) { failed = 1; }
+        } else if (unlink(entry->path) != 0) {
+            failed = 1;
+        }
+    }
     return failed ? -1 : 0;
 }
 
@@ -917,15 +981,18 @@ int32_t ks_trash_path_out(const uint8_t *path, uint64_t len, uint8_t *out, uint6
     if (rename(original, files_path) == 0) {
         moved = 1;
     } else if (errno == EXDEV) {
-        if (ks_copy_tree(original, files_path, 0) == 0) {
-            if (ks_remove_tree(original, 0) == 0) {
+        ks_copy_log log = { NULL, 0, 0 };
+        if (ks_copy_tree(original, files_path, 0, &log) == 0) {
+            if (ks_remove_copied(&log) == 0) {
                 moved = 1;
             } else {
+                free(log.items);
                 return -1;
             }
         } else {
             (void)ks_remove_tree(files_path, 0);
         }
+        free(log.items);
     }
     if (!moved) {
         unlink(info_path);

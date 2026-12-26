@@ -346,6 +346,119 @@ test "linux cpu topology maps non-adjacent smt siblings to one core" {
     }
 }
 
+test "linux critical alerts toggle keeps mutable state" {
+    provide { Platform } {
+        if std.os.target() is .Linux {
+            assert Platform.ks_menubar_alerts_enabled() == 1i32
+            assert Platform.ks_menubar_toggle_alerts() == 0i32
+            assert Platform.ks_menubar_alerts_enabled() == 0i32
+            assert Platform.ks_menubar_toggle_alerts() == 1i32
+            assert Platform.ks_menubar_alerts_enabled() == 1i32
+        }
+    }
+}
+
+test "linux trash EXDEV removes only copied entries" {
+    provide { Platform, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if std.os.target() is .Linux {
+            let shm = "/dev/shm".clone()
+            if std.sys.Fs.exists(shm.clone())? {
+                let home = match std.sys.Env.var("HOME".clone()) {
+                    .Some(v) => v
+                    .None => "".clone()
+                }
+                let xdg = match std.sys.Env.var("XDG_DATA_HOME".clone()) {
+                    .Some(v) => v
+                    .None => "".clone()
+                }
+                let trash_base = if xdg.starts_with("/") { xdg.clone() } else { join_path(home.clone(), ".local/share".clone()) }
+                let trash_root = join_path(trash_base.clone(), "Trash".clone())
+                let base_dir = if xdg.starts_with("/") && std.sys.Fs.exists(xdg.clone())? { xdg.clone() } else { home.clone() }
+                let separate = if base_dir != "" && std.sys.Fs.exists(base_dir.clone())? {
+                    let a = std.sys.Fs.stat(shm.clone())?
+                    let b = std.sys.Fs.stat(base_dir.clone())?
+                    a.dev != b.dev && b.dev != 0u64
+                } else {
+                    false
+                }
+                if separate {
+                    let t = std.r#test.TempDir.new_in(shm.clone(), "kitsara-exdev".clone())?
+                    let src = t.path().clone()
+                    defer std.r#test.TempDir.close_quiet(move t)
+                    let h = std.r#test.TempDir.new_in("/tmp".clone(), "kitsara-helper".clone())?
+                    let helper_dir = h.path().clone()
+                    defer std.r#test.TempDir.close_quiet(move h)
+                    let d0 = join_path(src.clone(), "d0".clone())
+                    let d1 = join_path(src.clone(), "d1".clone())
+                    std.sys.Fs.make_dir_all(d0.clone())?
+                    std.sys.Fs.make_dir_all(d1.clone())?
+                    let mk = std.sys.command("/bin/sh")
+                    std.sys.arg(mut mk, "-c")
+                    std.sys.arg(mut mk, r#"set -e; i=0; while [ $i -lt 10000 ]; do : > "$1/d0/f$i"; : > "$1/d1/f$i"; i=$((i+1)); done"#)
+                    std.sys.arg(mut mk, "sh")
+                    std.sys.arg(mut mk, src.clone())
+                    let mk_out = std.sys.Process.run_status(mk)?
+                    assert mk_out.status is std.sys.Exit.Code { code: 0u8 }
+                    let script_path = join_path(helper_dir.clone(), "helper.sh".clone())
+                    let script = r#"#!/bin/sh
+set -e
+src="$1"
+first0=$(ls -U "$src/d0" | head -n 1)
+last0=$(ls -U "$src/d0" | tail -n 1)
+first1=$(ls -U "$src/d1" | head -n 1)
+last1=$(ls -U "$src/d1" | tail -n 1)
+: > "$src/helper.ready"
+while [ -e "$src/d0/$first0" ] && [ -e "$src/d0/$last0" ] && [ -e "$src/d1/$first1" ] && [ -e "$src/d1/$last1" ]; do :; done
+if [ ! -e "$src/d0/$first0" ] || [ ! -e "$src/d0/$last0" ]; then
+  : > "$src/d1/new.txt"
+else
+  : > "$src/d0/new.txt"
+fi
+: > "$src/helper.done"
+"#
+                    std.sys.write_text(script_path.clone(), script.clone())?
+                    let launch = std.sys.command("/bin/sh")
+                    std.sys.arg(mut launch, "-c")
+                    std.sys.arg(mut launch, "nohup /bin/sh ${script_path} ${src} >/dev/null 2>&1 &".clone())
+                    let _ = std.sys.Process.run_status(launch)?
+                    let ready = join_path(src.clone(), "helper.ready".clone())
+                    let done = join_path(src.clone(), "helper.done".clone())
+                    let wait_cmd = std.sys.command("/bin/sh")
+                    std.sys.arg(mut wait_cmd, "-c")
+                    std.sys.arg(mut wait_cmd, r#"i=0; while [ ! -e "$1" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i+1)); done; [ -e "$1" ]"#)
+                    std.sys.arg(mut wait_cmd, "sh")
+                    std.sys.arg(mut wait_cmd, ready.clone())
+                    let ready_out = std.sys.Process.run_status(wait_cmd)?
+                    assert ready_out.status is std.sys.Exit.Code { code: 0u8 }
+                    let dest: [u8; 1024] = [0u8; 1024]
+                    let _ = Platform.ks_trash_path_out(std.bytes.of_str(src.clone()), mut dest)
+                    let wait_done = std.sys.command("/bin/sh")
+                    std.sys.arg(mut wait_done, "-c")
+                    std.sys.arg(mut wait_done, r#"i=0; while [ ! -e "$1" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i+1)); done; [ -e "$1" ]"#)
+                    std.sys.arg(mut wait_done, "sh")
+                    std.sys.arg(mut wait_done, done.clone())
+                    let done_out = std.sys.Process.run_status(wait_done)?
+                    assert done_out.status is std.sys.Exit.Code { code: 0u8 }
+                    let new0 = std.sys.Fs.exists(join_path(d0.clone(), "new.txt".clone()))?
+                    let new1 = std.sys.Fs.exists(join_path(d1.clone(), "new.txt".clone()))?
+                    assert new0 || new1
+                    assert !std.sys.Fs.exists(join_path(d0.clone(), "f0".clone()))?
+                    assert !std.sys.Fs.exists(join_path(d1.clone(), "f0".clone()))?
+                    let leaf = ""
+                    for part in src.clone().split("/".clone()).view_of() {
+                        if part != "" { leaf = part.clone() }
+                    }
+                    let trash_copy = join_path(trash_root.clone(), join_path("files".clone(), leaf.clone()))
+                    let info = join_path(trash_root.clone(), join_path("info".clone(), "${leaf}.trashinfo".clone()))
+                    assert std.sys.Fs.exists(join_path(join_path(trash_copy.clone(), "d0".clone()), "f0".clone()))?
+                    if std.sys.Fs.exists(trash_copy.clone())? { std.sys.Fs.remove_tree(trash_copy)? }
+                    if std.sys.Fs.exists(info.clone())? { std.sys.Fs.remove(info)? }
+                }
+            }
+        }
+    }
+}
+
 test "linux platform counters and sampler collect on this machine" {
     provide { Platform, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live, std.sys.SystemFs } {
         if std.os.target() is .Linux {

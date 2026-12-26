@@ -351,13 +351,14 @@ pub fn build_core_map(brand: str, tiers: Vec<(str, u64)>, available: Vec<str>) -
         let tier_slots: Vec<(u64, Vec<str>)> = []
         if family != "" {
             let candidates = table_candidates(family, kind, variant, has_super)
-            for spec in candidates.view_of() {
-                if tier_slots.len() >= count { break }
-                let present = present_keys(spec, available.clone())
+            let cands = candidates.view_of()
+            let ci: u64 = 0u64
+            while ci < cands.len() && ci < count {
+                let present = present_keys(cands[ci], available.clone())
                 if !present.is_empty() {
-                    let ti = tier_slots.len()
-                    tier_slots.push((ti, present))
+                    tier_slots.push((ci, present))
                 }
+                ci += 1u64
             }
             if !tier_slots.is_empty() { used_table = true }
         }

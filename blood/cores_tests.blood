@@ -54,7 +54,13 @@ test "cpu index follows efficiency first and keeps gaps" {
     let without_p1 = key_list(["Tp00","Tp05","Tp06","Tp09","Tp0A","Tp0D","Tp0E","Tp0a","Tp0b","Tp0c","Tp0e","Tp0f","Tp0g","Tp0i","Tp0j","Tp0k","Tp0m","Tp0n","Tp0o","Tp0q","Tp0r","Tp0s","Te04","Te05","Te06"])
     let gapped = build_core_map("Apple M2".clone(), tiers, without_p1)
     assert gapped.slots[0u64].label() == "P1"
-    assert gapped.slots[0u64].tier_index == 0u64
-    assert gapped.slots[0u64].cpu_index == 4i32
+    assert gapped.slots[0u64].keys[0u64] == "Tp05"
+    assert gapped.slots[0u64].tier_index == 1u64
+    assert gapped.slots[0u64].cpu_index == 5i32
+    assert gapped.slots[1u64].keys[0u64] == "Tp09"
+    assert gapped.slots[1u64].tier_index == 2u64
+    assert gapped.slots[1u64].cpu_index == 6i32
+    assert gapped.slots[6u64].label() == "E4"
+    assert gapped.slots[6u64].tier_index == 3u64
     assert gapped.slots.len() == 7u64
 }
