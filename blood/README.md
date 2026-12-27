@@ -122,7 +122,7 @@ suportam o protocolo; o GNOME precisa da extensão AppIndicator. A temperatura a
 primeira linha do menu e na dica do ícone. O protocolo não tem cor de texto.
 
 O teste abaixo roda o binário contra um painel simulado (precisa do `ui` com janela, ou seja, dos
-headers e do `wgpu-native`; não faz parte do CI):
+headers e do `wgpu-native`). O CI o roda contra o app instalado pelo `.deb`:
 
 ```bash
 xvfb-run -a dbus-run-session -- python3 scripts/tray_smoke.py /tmp/kitsara-ui
@@ -149,7 +149,9 @@ O identificador é `br.com.claudio.kitsara`.
   waybar e Wayland ainda não. Notificações usam `notify-send` quando disponível.
 - **Licença KITSARA2**: o servidor só aceita HTTP em loopback (`http://127.0.0.1:4321` ou
   `KITSARA_LICENSE_URL` em loopback); HTTPS de produção e o cofre Secret Service no Linux faltam.
-- **Empacotamento**: não há bundle `.app` assinado/notarizado nem pacote Linux gerado pelo Blood.
+- **Empacotamento**: `scripts/package_deb.sh` gera o `.deb` amd64 (binário e `libwgpu_native.so` em
+  `/usr/lib/kitsara`, atalho e ícone). Faltam o bundle `.app` assinado/notarizado, arm64, outros
+  formatos Linux e a publicação em releases.
 - **IA**: o caminho feliz com Apple Foundation Models reais não foi exercitado; fallback por
   regras e parser estão testados.
 - **Snapshots APFS**: apenas listagem.

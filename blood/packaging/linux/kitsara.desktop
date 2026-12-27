@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kitsara
+Comment=Machine temperature monitor
+Comment[pt_BR]=Monitor de temperatura do computador
+Exec=kitsara
+Icon=kitsara
+Terminal=false
+Categories=System;Monitor;
+Keywords=temperature;sensors;cpu;gpu;fan;
+StartupWMClass=kitsara

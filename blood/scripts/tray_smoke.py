@@ -65,6 +65,7 @@ def close_window():
     window.send_event(protocol.event.ClientMessage(
         window=window, client_type=screen.intern_atom("WM_PROTOCOLS"),
         data=(32, [screen.intern_atom("WM_DELETE_WINDOW"), X.CurrentTime, 0, 0, 0])))
+    screen.sync()  # closing right away can drop the request before the server reads it
     screen.close()
 
 
