@@ -349,6 +349,7 @@ test "linux cpu topology maps non-adjacent smt siblings to one core" {
 test "linux critical alerts toggle keeps mutable state" {
     provide { Platform } {
         if std.os.target() is .Linux {
+            assert Platform.ks_menubar_available() == 0i32
             assert Platform.ks_menubar_alerts_enabled() == 1i32
             assert Platform.ks_menubar_toggle_alerts() == 0i32
             assert Platform.ks_menubar_alerts_enabled() == 0i32

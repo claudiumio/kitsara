@@ -8505,4 +8505,42 @@ static const unsigned char KS_TRAY_CRITICAL_7[5184] = {
   0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 };
 
+/* Pixels for a tray set and frame, as numbered by ks_menubar_set_icon. */
+static const unsigned char *ks_tray_bytes(int32_t set, int32_t frame) {
+    if (set < 0) {
+        return KS_TRAY_APP;
+    }
+    if (set == 100) {
+        return KS_TRAY_NORMAL_0;
+    }
+    if (set == 0) {
+        static const unsigned char *frames[12] = {
+            KS_TRAY_NORMAL_0, KS_TRAY_NORMAL_1, KS_TRAY_NORMAL_2, KS_TRAY_NORMAL_3,
+            KS_TRAY_NORMAL_4, KS_TRAY_NORMAL_5, KS_TRAY_NORMAL_6, KS_TRAY_NORMAL_7,
+            KS_TRAY_NORMAL_8, KS_TRAY_NORMAL_9, KS_TRAY_NORMAL_10, KS_TRAY_NORMAL_11,
+        };
+        return frames[((frame % 12) + 12) % 12];
+    }
+    if (set == 1) {
+        static const unsigned char *frames[10] = {
+            KS_TRAY_WARM_0, KS_TRAY_WARM_1, KS_TRAY_WARM_2, KS_TRAY_WARM_3,
+            KS_TRAY_WARM_4, KS_TRAY_WARM_5, KS_TRAY_WARM_6, KS_TRAY_WARM_7,
+            KS_TRAY_WARM_8, KS_TRAY_WARM_9,
+        };
+        return frames[((frame % 10) + 10) % 10];
+    }
+    if (set == 2) {
+        static const unsigned char *frames[8] = {
+            KS_TRAY_HOT_0, KS_TRAY_HOT_1, KS_TRAY_HOT_2, KS_TRAY_HOT_3,
+            KS_TRAY_HOT_4, KS_TRAY_HOT_5, KS_TRAY_HOT_6, KS_TRAY_HOT_7,
+        };
+        return frames[((frame % 8) + 8) % 8];
+    }
+    static const unsigned char *frames[8] = {
+        KS_TRAY_CRITICAL_0, KS_TRAY_CRITICAL_1, KS_TRAY_CRITICAL_2, KS_TRAY_CRITICAL_3,
+        KS_TRAY_CRITICAL_4, KS_TRAY_CRITICAL_5, KS_TRAY_CRITICAL_6, KS_TRAY_CRITICAL_7,
+    };
+    return frames[((frame % 8) + 8) % 8];
+}
+
 #endif
