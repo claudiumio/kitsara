@@ -72,11 +72,24 @@ test "core history empties while a core has no reading" {
         kind: .Performance, label: "P1".clone(), temp_c: Option<f32>.Some(50.0),
         usage_pct: Option<f32>.None, freq_mhz: Option<u32>.None, keys: [],
     }
-    let h = core_history_push(core_history_push([], [core.clone()]), [core.clone()])
-    assert core_history_values(h.clone(), "P1".clone()).len() == 2u64
-    core.temp_c = Option<f32>.None
-    h = core_history_push(h, [core.clone()])
+    let h = core_history_push([], [core.clone()])
+    let gap = core.clone()
+    gap.temp_c = Option<f32>.None
+    let i = 0u64
+    while i < CORE_HISTORY_LEN - 1u64 {
+        h = core_history_push(h, [gap.clone()])
+        i += 1u64
+    }
     assert core_history_values(h.clone(), "P1".clone()).len() == 1u64
-    h = core_history_push(core_history_push(h, [core.clone()]), [core.clone()])
+    h = core_history_push(h, [gap.clone()])
     assert core_history_values(h, "P1".clone()).is_empty()
+
+    // Every other reading missing: the line keeps what it did read in the last 90 ticks.
+    let mixed: Vec<CoreHistorySample> = []
+    let k = 0u64
+    while k < 200u64 {
+        mixed = core_history_push(mixed, [if k % 2u64 == 0u64 { core.clone() } else { gap.clone() }])
+        k += 1u64
+    }
+    assert core_history_values(mixed, "P1".clone()).len() == CORE_HISTORY_LEN / 2u64
 }
