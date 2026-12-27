@@ -2,7 +2,7 @@
 
 Temperatura do computador na barra de menus, para macOS (Apple Silicon) e Linux. O nome vem da raposa fennec: as orelhas grandes funcionam como radiadores de calor.
 
-Versão **0.1.0**. O app é escrito na linguagem **Blood**. Código, plataformas, dados e pendências estão em [`blood/README.md`](blood/README.md), e a licença é [MIT](LICENSE).
+Versão **0.1.0**. O app é escrito na linguagem **Blood**. Código, plataformas, dados e pendências estão em [`blood/README.md`](blood/README.md); termos do domínio em [`GLOSSARY.md`](GLOSSARY.md), decisões de arquitetura em [`docs/adr/`](docs/adr/), e a licença é [MIT](LICENSE).
 
 ## O que faz
 
@@ -13,7 +13,8 @@ Versão **0.1.0**. O app é escrito na linguagem **Blood**. Código, plataformas
 - Consumo por domínio de energia e frequências dos clusters.
 - Aviso nativo quando a temperatura fica crítica, com silêncio de 5 minutos entre avisos.
 - Storage com limpeza para a Lixeira, auditoria em `cleanup-log.jsonl` (500 últimas entradas) e limpeza automática semanal opcional.
-- Configurações de aparência, cores térmicas, animações, layout do Overview, menu bar e licença.
+- Sem licença, paywall nem modo lite; quem faz uma doação pelo site pode ativar o selo de contribuidor nas Configurações com o e-mail e um código de 6 dígitos enviado por e-mail.
+- Configurações de aparência, cores térmicas, animações, layout do Overview, menu bar e contribuidor.
 
 No Linux, os sensores vêm de `hwmon`, `thermal_zone`, `powercap`/RAPL, `/proc` e `/sys`.
 
@@ -57,12 +58,14 @@ O CI em `.github/workflows/blood.yml` também gera, instala e testa esse pacote.
 
 ## Estrutura
 
-- `blood/`: app em Blood — código (`.blood`), shims nativos (`platform/macos.m`, `platform/linux.c`, `platform/linux_tray.c`), wrapper de Clang e 107 testes.
+- `blood/`: app em Blood — código (`.blood`), shims nativos (`platform/macos.m`, `platform/linux.c`, `platform/linux_tray.c`), wrapper de Clang e 89 testes.
 - [`blood/README.md`](blood/README.md): módulos, plataformas, dados de configuração e o que ainda falta.
+- [`GLOSSARY.md`](GLOSSARY.md): termos do domínio usados no código e na documentação.
+- [`docs/adr/`](docs/adr/): decisões de arquitetura (app em Blood no repo público, site no privado; sem licença, contribuição voluntária).
 
 ## Limites
 
 - Cada chip expõe sensores diferentes; quando um sensor não existe, o app mostra vazio em vez de inventar número.
 - O app só observa. Não altera frequência, voltagem nem ventoinha.
 - Blood é pré-alpha: biblioteca de criptografia/TLS e runtime não são auditados. `blood/package.lock` está fixado na 0.0.20.
-- No Linux ainda faltam o login `KITSARA2` e um pacote para arm64; no macOS falta o bundle assinado/notarizado. Detalhes em [`blood/README.md`](blood/README.md).
+- No Linux ainda falta um pacote para arm64; no macOS falta o bundle assinado/notarizado. Detalhes em [`blood/README.md`](blood/README.md).

@@ -1,7 +1,7 @@
 #ifndef KITSARA_TRAY_ICONS_H
 #define KITSARA_TRAY_ICONS_H
 
-/* 36x36 RGBA tray icons embedded from src-tauri/icons/tray. */
+/* 36x36 RGBA tray icons from the original Kitsara tray icon set. */
 static const unsigned char KS_TRAY_APP[5184] = {
   0,0,0,0,0,0,0,0,0,0,0,0,254,254,254,0,254,254,254,0,254,254,254,0,
   254,254,254,0,254,254,254,0,255,255,255,0,254,254,254,0,254,254,254,0,254,254,254,0,

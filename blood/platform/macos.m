@@ -1272,9 +1272,8 @@ int32_t ks_ai_helper_path(uint8_t *out, uint64_t cap) {
     const char *dev = getenv("KITSARA_AI_DEV");
     if (dev != NULL && strcmp(dev, "1") == 0) {
         const char *relative[] = {
-            "src-tauri/resources/ai/kitsara-ai",
-            "../src-tauri/resources/ai/kitsara-ai",
-            "blood/../src-tauri/resources/ai/kitsara-ai",
+            "blood/resources/ai/kitsara-ai",
+            "resources/ai/kitsara-ai",
         };
         for (size_t i = 0; i < sizeof(relative) / sizeof(relative[0]); i++) {
             int rc = ks_mac_try_helper(relative[i], out, cap);
