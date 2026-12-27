@@ -2,6 +2,8 @@ namespace kitsara
 
 const WIN_W: f32 = 1020.0
 const WIN_H: f32 = 800.0
+/// How long a hidden window waits for a missing tray icon before it shows itself again.
+const TRAY_LOST_MS: u64 = 5000u64
 
 pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     provide { ui.WindowHost, Platform, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Random.Live, std.tasks.PoolTasks } {
@@ -374,6 +376,7 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
         let auto_timer = std.time.Timer.start()
         let auto_first = true
         let visible = start_visible
+        let tray_seen = std.time.Timer.start()
         let open = true
         while open {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
@@ -398,7 +401,7 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
                 open = false
             } else {
                 if close_clicked {
-                    if is_mac {
+                    if Platform.ks_menubar_available() != 0i32 {
                         visible = false
                         sh.set_visible(false)
                         w.invalidate()
@@ -434,6 +437,14 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
                 }
                 if action == 5i32 {
                     app.alerts_enabled = Platform.ks_menubar_alerts_enabled() != 0i32
+                    w.invalidate()
+                }
+                // A panel can go away while the window is hidden, which would leave no way back to it.
+                if visible || Platform.ks_menubar_available() != 0i32 {
+                    tray_seen = std.time.Timer.start()
+                } else if tray_seen.elapsed_ms() >= TRAY_LOST_MS {
+                    visible = true
+                    sh.set_visible(true)
                     w.invalidate()
                 }
                 if timer.elapsed_ms() >= next_sample_ms {

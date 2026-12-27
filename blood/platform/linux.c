@@ -629,22 +629,8 @@ int32_t ks_perflevel_name(int32_t index, uint8_t *out, uint64_t cap) {
 }
 uint64_t ks_perflevel_cpus(int32_t index) { (void)index; return 0; }
 
-/* ---- Menu bar, activation, notifications ------------------------------- */
+/* ---- Activation, notifications (the tray is in linux_tray.c) ----------- */
 
-int32_t ks_menubar_init(void) { return 0; }
-void ks_menubar_destroy(void) {}
-void ks_menubar_set_title(const uint8_t *ptr, uint64_t len, uint8_t r, uint8_t g, uint8_t b,
-                          uint8_t a) {
-    (void)ptr; (void)len; (void)r; (void)g; (void)b; (void)a;
-}
-void ks_menubar_set_icon(int32_t set, int32_t frame) { (void)set; (void)frame; }
-static int32_t g_alerts_enabled = 1;
-int32_t ks_menubar_alerts_enabled(void) { return g_alerts_enabled; }
-int32_t ks_menubar_toggle_alerts(void) {
-    g_alerts_enabled = g_alerts_enabled ? 0 : 1;
-    return g_alerts_enabled;
-}
-int32_t ks_menubar_poll(void) { return 0; }
 void ks_app_activate(void) {}
 
 static int spawn_and_wait(const char *program, const char *arg1, const char *arg2, const char *arg3) {

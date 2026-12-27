@@ -115,7 +115,23 @@ blood check && blood test && blood build kitsara.main -o /tmp/kitsara-ui
 
 Sem `KITSARA_SHOW`, o binário macOS sobe só com o item na barra de menus: clique esquerdo
 abre/fecha a janela e clique direito abre "Open Kitsara" e "Quit Kitsara". No Linux a janela abre
-por padrão e fechar a janela encerra o app.
+por padrão. Com o ícone visível num painel, fechar a janela só a esconde; sem painel, encerra o
+app. Se o painel sumir com a janela escondida, ela volta sozinha após 5 s.
+
+### Bandeja no Linux
+
+`platform/linux_tray.c` publica um StatusNotifierItem com menu `com.canonical.dbusmenu`, usando a
+`libdbus-1.so.3` do sistema via `dlopen`; sem D-Bus o app roda sem ícone. KDE, XFCE e waybar
+suportam o protocolo; o GNOME precisa da extensão AppIndicator. A temperatura ao lado do ícone usa
+`XAyatanaLabel`, que só alguns painéis mostram (como o AppIndicator); nos outros ela fica na
+primeira linha do menu e na dica do ícone. O protocolo não tem cor de texto.
+
+O teste abaixo roda o binário contra um painel simulado (precisa do `ui` com janela, ou seja, dos
+headers e do `wgpu-native`). O CI o roda contra o app instalado pelo `.deb`:
+
+```bash
+xvfb-run -a dbus-run-session -- python3 scripts/tray_smoke.py /tmp/kitsara-ui
+```
 
 ## Dados e configuração
 
@@ -133,11 +149,13 @@ O identificador é `br.com.claudio.kitsara`.
 - **macOS**: `blood check`, `blood test` (89/89) e `blood build` passaram também no macOS arm64;
   o binário subiu e permaneceu ativo num smoke com home isolado. A captura visual desta rodada
   foi feita no Linux/Xvfb, não numa janela macOS.
-- **Linux**: a janela funciona, mas o ícone de bandeja/SNI e o menu do app ainda não foram
-  implementados no shim Linux; notificações usam `notify-send` quando disponível.
+- **Linux**: a bandeja foi testada com o painel simulado e com o do XFCE em X11; KDE, GNOME,
+  waybar e Wayland ainda não. Notificações usam `notify-send` quando disponível.
 - **Contribuidor**: o app fala com o site em `https://kitsara.app` (ou `KITSARA_SITE_URL`); o
   deploy do site e dos secrets está pendente no repositório privado.
-- **Empacotamento**: não há bundle `.app` assinado/notarizado nem pacote Linux gerado pelo Blood.
+- **Empacotamento**: `scripts/package_deb.sh` gera o `.deb` amd64 (binário e `libwgpu_native.so` em
+  `/usr/lib/kitsara`, atalho e ícone). Faltam o bundle `.app` assinado/notarizado, arm64, outros
+  formatos Linux e a publicação em releases.
 - **IA**: o caminho feliz com Apple Foundation Models reais não foi exercitado; fallback por
   regras e parser estão testados.
 - **Snapshots APFS**: apenas listagem.

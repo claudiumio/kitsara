@@ -37,3 +37,34 @@ jobs:
         run: blood check
       - name: Testes
         run: blood test
+
+  deb:
+    name: Pacote .deb (build + teste do app instalado)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: blood
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Dependências de build e teste
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 patchelf \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            xvfb dbus xdotool python3-dbus python3-gi python3-xlib mesa-vulkan-drivers
+          sudo scripts/install_wgpu.sh
+      - name: Instalar Blood 0.0.20
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/install-blood.sh
+          sh /tmp/install-blood.sh --version 0.0.20
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Gerar o pacote
+        run: scripts/package_deb.sh
+      - name: Instalar sem o wgpu de /usr/local e testar
+        run: |
+          sudo rm /usr/local/lib/libwgpu_native.so
+          sudo ldconfig
+          sudo apt-get install -y ./dist/kitsara_*_amd64.deb
+          xvfb-run -a dbus-run-session -- /usr/bin/python3 scripts/tray_smoke.py /usr/bin/kitsara

@@ -28,7 +28,7 @@ referem-se a [`blood/`](blood/README.md).
 - **Overview**: tela de resumo com temperatura geral, CPU, GPU, memória, ventoinhas e bateria;
   seus blocos podem ser reordenados e ocultados em Settings.
 - **Menu bar / tray**: item na barra de menus do macOS (título térmico, ícone da raposa e alertas)
-  ou ícone de bandeja SNI no Linux (ainda stub no shim Linux).
+  ou ícone de bandeja no Linux (StatusNotifierItem, em `platform/linux_tray.c`).
 - **Selo de contribuidor**: indicador `Contributor` na barra lateral e em Settings, exibido quando
   `contributor: true` está em `settings.json`.
 - **Worker**: loop em background que tira operações pesadas do loop da UI: `storage_worker.blood`

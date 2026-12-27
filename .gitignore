@@ -1,2 +1,4 @@
 # cache local do toolchain Blood
 blood/.blood/
+# pacotes gerados
+blood/dist/

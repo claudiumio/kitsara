@@ -460,6 +460,10 @@ void ks_menubar_destroy(void) {
     g_bar = nil;
 }
 
+int32_t ks_menubar_available(void) {
+    return g_bar != nil ? 1 : 0;
+}
+
 void ks_menubar_set_title(const uint8_t *ptr, uint64_t len, uint8_t r, uint8_t g, uint8_t b,
                           uint8_t a) {
     if (g_bar == nil || g_bar.item == nil || g_bar.item.button == nil) {
@@ -484,43 +488,6 @@ void ks_menubar_set_title(const uint8_t *ptr, uint64_t len, uint8_t r, uint8_t g
     };
     g_bar.item.button.attributedTitle =
         [[NSAttributedString alloc] initWithString:text attributes:attrs];
-}
-
-static const unsigned char *ks_tray_bytes(int32_t set, int32_t frame) {
-    if (set < 0) {
-        return KS_TRAY_APP;
-    }
-    if (set == 100) {
-        return KS_TRAY_NORMAL_0;
-    }
-    if (set == 0) {
-        static const unsigned char *frames[12] = {
-            KS_TRAY_NORMAL_0, KS_TRAY_NORMAL_1, KS_TRAY_NORMAL_2, KS_TRAY_NORMAL_3,
-            KS_TRAY_NORMAL_4, KS_TRAY_NORMAL_5, KS_TRAY_NORMAL_6, KS_TRAY_NORMAL_7,
-            KS_TRAY_NORMAL_8, KS_TRAY_NORMAL_9, KS_TRAY_NORMAL_10, KS_TRAY_NORMAL_11,
-        };
-        return frames[((frame % 12) + 12) % 12];
-    }
-    if (set == 1) {
-        static const unsigned char *frames[10] = {
-            KS_TRAY_WARM_0, KS_TRAY_WARM_1, KS_TRAY_WARM_2, KS_TRAY_WARM_3,
-            KS_TRAY_WARM_4, KS_TRAY_WARM_5, KS_TRAY_WARM_6, KS_TRAY_WARM_7,
-            KS_TRAY_WARM_8, KS_TRAY_WARM_9,
-        };
-        return frames[((frame % 10) + 10) % 10];
-    }
-    if (set == 2) {
-        static const unsigned char *frames[8] = {
-            KS_TRAY_HOT_0, KS_TRAY_HOT_1, KS_TRAY_HOT_2, KS_TRAY_HOT_3,
-            KS_TRAY_HOT_4, KS_TRAY_HOT_5, KS_TRAY_HOT_6, KS_TRAY_HOT_7,
-        };
-        return frames[((frame % 8) + 8) % 8];
-    }
-    static const unsigned char *frames[8] = {
-        KS_TRAY_CRITICAL_0, KS_TRAY_CRITICAL_1, KS_TRAY_CRITICAL_2, KS_TRAY_CRITICAL_3,
-        KS_TRAY_CRITICAL_4, KS_TRAY_CRITICAL_5, KS_TRAY_CRITICAL_6, KS_TRAY_CRITICAL_7,
-    };
-    return frames[((frame % 8) + 8) % 8];
 }
 
 void ks_menubar_set_icon(int32_t set, int32_t frame) {
