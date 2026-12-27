@@ -22,6 +22,8 @@ uint64_t ks_sys_u64(int32_t kind);
 /* Menu bar item. Poll returns 0 none, 1 toggle window, 2 quit, 3 open, 4 storage, 5 alerts. */
 int32_t ks_menubar_init(void);
 void ks_menubar_destroy(void);
+/* 1 while the item is on screen, so a hidden window can be opened again from it. */
+int32_t ks_menubar_available(void);
 void ks_menubar_set_title(const uint8_t *ptr, uint64_t len, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 /* Tray icon: set -1 app icon, 100 static fox, 0 normal, 1 warm, 2 hot, 3 critical; frame index. */
 void ks_menubar_set_icon(int32_t set, int32_t frame);

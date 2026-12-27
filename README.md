@@ -41,13 +41,13 @@ blood build kitsara.main -o /tmp/kitsara-ui
 KITSARA_SHOW=1 /tmp/kitsara-ui               # no Linux a janela abre por padrão
 ```
 
-No macOS sem `KITSARA_SHOW`, o app sobe só com o item na barra de menus: clique esquerdo abre e fecha a janela, clique direito abre "Open Kitsara" e "Quit Kitsara". No Linux, fechar a janela encerra o app.
+No macOS sem `KITSARA_SHOW`, o app sobe só com o item na barra de menus: clique esquerdo abre e fecha a janela, clique direito abre "Open Kitsara" e "Quit Kitsara". No Linux a janela abre junto com o ícone de bandeja; fechar a janela a esconde e, sem bandeja disponível, encerra o app.
 
 O CI em `.github/workflows/blood.yml` roda `blood pkg fetch`, `blood check` e `blood test` no Linux a cada pull request e em `main`.
 
 ## Estrutura
 
-- `blood/`: app em Blood — código (`.blood`), shims nativos (`platform/macos.m`, `platform/linux.c`), wrapper de Clang e 107 testes.
+- `blood/`: app em Blood — código (`.blood`), shims nativos (`platform/macos.m`, `platform/linux.c`, `platform/linux_tray.c`), wrapper de Clang e 107 testes.
 - [`blood/README.md`](blood/README.md): módulos, plataformas, dados de configuração e o que ainda falta.
 
 ## Limites
@@ -55,4 +55,4 @@ O CI em `.github/workflows/blood.yml` roda `blood pkg fetch`, `blood check` e `b
 - Cada chip expõe sensores diferentes; quando um sensor não existe, o app mostra vazio em vez de inventar número.
 - O app só observa. Não altera frequência, voltagem nem ventoinha.
 - Blood é pré-alpha: biblioteca de criptografia/TLS e runtime não são auditados. `blood/package.lock` está fixado na 0.0.20.
-- No Linux ainda faltam o ícone de bandeja/SNI, o login `KITSARA2` e o empacotamento; no macOS falta o bundle assinado/notarizado. Detalhes em [`blood/README.md`](blood/README.md).
+- No Linux ainda faltam o login `KITSARA2` e o empacotamento; no macOS falta o bundle assinado/notarizado. Detalhes em [`blood/README.md`](blood/README.md).

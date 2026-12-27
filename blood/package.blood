@@ -14,7 +14,7 @@ Package {
             frameworks: ["AppKit", "Foundation", "IOKit", "Security"]
         }
         linux: Link {
-            c_sources: ["platform/linux.c"]
+            c_sources: ["platform/linux.c", "platform/linux_tray.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra"]
         }
     }

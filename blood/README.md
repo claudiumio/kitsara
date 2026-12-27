@@ -110,7 +110,23 @@ blood check && blood test && blood build kitsara.main -o /tmp/kitsara-ui
 
 Sem `KITSARA_SHOW`, o binário macOS sobe só com o item na barra de menus: clique esquerdo
 abre/fecha a janela e clique direito abre "Open Kitsara" e "Quit Kitsara". No Linux a janela abre
-por padrão e fechar a janela encerra o app.
+por padrão. Com o ícone visível num painel, fechar a janela só a esconde; sem painel, encerra o
+app. Se o painel sumir com a janela escondida, ela volta sozinha após 5 s.
+
+### Bandeja no Linux
+
+`platform/linux_tray.c` publica um StatusNotifierItem com menu `com.canonical.dbusmenu`, usando a
+`libdbus-1.so.3` do sistema via `dlopen`; sem D-Bus o app roda sem ícone. KDE, XFCE e waybar
+suportam o protocolo; o GNOME precisa da extensão AppIndicator. A temperatura ao lado do ícone usa
+`XAyatanaLabel`, que só alguns painéis mostram (como o AppIndicator); nos outros ela fica na
+primeira linha do menu e na dica do ícone. O protocolo não tem cor de texto.
+
+O teste abaixo roda o binário contra um painel simulado (precisa do `ui` com janela, ou seja, dos
+headers e do `wgpu-native`; não faz parte do CI):
+
+```bash
+xvfb-run -a dbus-run-session -- python3 scripts/tray_smoke.py /tmp/kitsara-ui
+```
 
 ## Dados e configuração
 
@@ -129,8 +145,8 @@ O identificador é `br.com.claudio.kitsara`.
 - **macOS**: `blood check`, `blood test` (107/107) e `blood build` passaram também no macOS arm64;
   o binário subiu e permaneceu ativo num smoke com home isolado. A captura visual desta rodada
   foi feita no Linux/Xvfb, não numa janela macOS.
-- **Linux**: a janela funciona, mas o ícone de bandeja/SNI e o menu do app ainda não foram
-  implementados no shim Linux; notificações usam `notify-send` quando disponível.
+- **Linux**: a bandeja foi testada com o painel simulado e com o do XFCE em X11; KDE, GNOME,
+  waybar e Wayland ainda não. Notificações usam `notify-send` quando disponível.
 - **Licença KITSARA2**: o servidor só aceita HTTP em loopback (`http://127.0.0.1:4321` ou
   `KITSARA_LICENSE_URL` em loopback); HTTPS de produção e o cofre Secret Service no Linux faltam.
 - **Empacotamento**: não há bundle `.app` assinado/notarizado nem pacote Linux gerado pelo Blood.
