@@ -39,6 +39,14 @@ test "history drops samples older than three minutes after sleep" {
     assert clock_back[0u64].temp_c == 61.0
 }
 
+test "history empties while the sensors return nothing" {
+    let h: Vec<HistorySample> = [hs(50.0, 1000u64), hs(52.0, 1100u64)]
+    assert history_prune(h.clone(), 1100u64).len() == 2u64
+    let later = history_prune(h.clone(), 1001u64 + HISTORY_SPAN_SECS)
+    assert later.len() == 1u64 && later[0u64].temp_c == 52.0
+    assert history_prune(h, 1101u64 + HISTORY_SPAN_SECS).is_empty()
+}
+
 test "history stats summarise min, average and max" {
     assert history_stats([]) is .None
     let h: Vec<HistorySample> = []
@@ -57,4 +65,18 @@ test "history stats summarise min, average and max" {
     let vals = history_values(h)
     assert vals.len() == 3u64
     assert vals[1u64] == 60.0
+}
+
+test "core history empties while a core has no reading" {
+    let core = CoreReading {
+        kind: .Performance, label: "P1".clone(), temp_c: Option<f32>.Some(50.0),
+        usage_pct: Option<f32>.None, freq_mhz: Option<u32>.None, keys: [],
+    }
+    let h = core_history_push(core_history_push([], [core.clone()]), [core.clone()])
+    assert core_history_values(h.clone(), "P1".clone()).len() == 2u64
+    core.temp_c = Option<f32>.None
+    h = core_history_push(h, [core.clone()])
+    assert core_history_values(h.clone(), "P1".clone()).len() == 1u64
+    h = core_history_push(core_history_push(h, [core.clone()]), [core.clone()])
+    assert core_history_values(h, "P1".clone()).is_empty()
 }

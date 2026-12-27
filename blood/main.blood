@@ -453,7 +453,7 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
                     app.now_secs = now_seconds()
                     match next_snap.general_c {
                         .Some(v) => { app.history = history_push(app.history.clone(), v, app.now_secs) }
-                        .None => {}
+                        .None => { app.history = history_prune(app.history.clone(), app.now_secs) }
                     }
                     app.core_history = core_history_push(app.core_history.clone(), next_snap.cores.clone())
                     if next_snap.status is .Critico && !(app.snap.status is .Critico) && Platform.ks_menubar_alerts_enabled() != 0i32 {

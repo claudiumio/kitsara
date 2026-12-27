@@ -16,12 +16,19 @@ pub const HISTORY_SPAN_SECS: u64 = 180u64
     pub samples: u64,
 }
 
-pub fn history_push(history: Vec<HistorySample>, value: f32, at: u64) -> Vec<HistorySample> {
+/// Drops samples outside the three-minute window. Runs on every tick, so old readings also
+/// leave the chart while the sensors return nothing.
+pub fn history_prune(history: Vec<HistorySample>, at: u64) -> Vec<HistorySample> {
     let out: Vec<HistorySample> = []
     for sample in history.view_of() {
         if sample.at > at || at - sample.at > HISTORY_SPAN_SECS { continue }
         out.push(sample)
     }
+    out
+}
+
+pub fn history_push(history: Vec<HistorySample>, value: f32, at: u64) -> Vec<HistorySample> {
+    let out = history_prune(history, at)
     out.push(HistorySample { temp_c: value, at })
     if out.len() > HISTORY_LEN {
         let trimmed: Vec<HistorySample> = []

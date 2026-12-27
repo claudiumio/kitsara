@@ -67,6 +67,8 @@ pub shareable extern service Platform {
     fn ks_disk_free() -> u64 = "ks_disk_free"
     fn ks_trash_path(path: [u8]) -> i32 = "ks_trash_path"
     fn ks_trash_path_out(path: [u8], mut out: [u8]) -> i32 = "ks_trash_path_out"
+    fn ks_trash_same_disk(path: [u8]) -> i32 = "ks_trash_same_disk"
+    fn ks_newest_change(path: [u8]) -> i64 = "ks_newest_change"
     fn ks_notify(title: [u8], body: [u8]) -> i32 = "ks_notify"
     fn ks_reveal_path(path: [u8]) -> i32 = "ks_reveal_path"
     fn ks_open_trash(path: [u8]) -> i32 = "ks_open_trash"

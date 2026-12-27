@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "kitsara_ffi.h"
+#include "posix_tree.h"
 
 int32_t ks_smc_open(void) { return 0; }
 void ks_smc_close(int32_t handle) { (void)handle; }
@@ -746,161 +747,6 @@ static int ks_trash_encode_path(const char *path, char *out, size_t cap) {
     return 0;
 }
 
-typedef struct {
-    char path[PATH_MAX];
-    int is_dir;
-    dev_t dev;
-    ino_t ino;
-} ks_copied_entry;
-
-typedef struct {
-    ks_copied_entry *items;
-    size_t len;
-    size_t cap;
-} ks_copy_log;
-
-static int ks_copy_log_push(ks_copy_log *log, const char *path, const struct stat *st) {
-    if (log->len == log->cap) {
-        size_t next = log->cap == 0 ? 64 : log->cap * 2;
-        ks_copied_entry *grown = realloc(log->items, next * sizeof(*grown));
-        if (grown == NULL) { return -1; }
-        log->items = grown;
-        log->cap = next;
-    }
-    size_t n = strlen(path);
-    if (n >= sizeof(log->items[0].path)) { return -1; }
-    ks_copied_entry *entry = &log->items[log->len++];
-    memcpy(entry->path, path, n + 1);
-    entry->is_dir = S_ISDIR(st->st_mode) ? 1 : 0;
-    entry->dev = st->st_dev;
-    entry->ino = st->st_ino;
-    return 0;
-}
-
-static int ks_copy_tree(const char *src, const char *dst, int depth, ks_copy_log *log) {
-    if (depth > 64) { return -1; }
-    struct stat st;
-    if (lstat(src, &st) != 0) { return -1; }
-    if (S_ISLNK(st.st_mode)) {
-        char target[PATH_MAX];
-        ssize_t n = readlink(src, target, sizeof(target) - 1);
-        if (n < 0) { return -1; }
-        target[n] = '\0';
-        if (symlink(target, dst) != 0) { return -1; }
-        return ks_copy_log_push(log, src, &st);
-    }
-    if (S_ISDIR(st.st_mode)) {
-        if (mkdir(dst, st.st_mode & 07777) != 0) { return -1; }
-        if (ks_copy_log_push(log, src, &st) != 0) { return -1; }
-        DIR *dir = opendir(src);
-        if (dir == NULL) { return -1; }
-        struct dirent *ent;
-        int failed = 0;
-        while ((ent = readdir(dir)) != NULL) {
-            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) { continue; }
-            char s_child[PATH_MAX];
-            char d_child[PATH_MAX];
-            int sn = snprintf(s_child, sizeof(s_child), "%s/%s", src, ent->d_name);
-            int dn = snprintf(d_child, sizeof(d_child), "%s/%s", dst, ent->d_name);
-            if (sn <= 0 || dn <= 0 || (size_t)sn >= sizeof(s_child) || (size_t)dn >= sizeof(d_child)) {
-                failed = 1;
-                break;
-            }
-            if (ks_copy_tree(s_child, d_child, depth + 1, log) != 0) {
-                failed = 1;
-                break;
-            }
-        }
-        closedir(dir);
-        return failed ? -1 : 0;
-    }
-    if (!S_ISREG(st.st_mode)) { return -1; }
-    int in = open(src, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (in < 0) { return -1; }
-    int out = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, st.st_mode & 07777);
-    if (out < 0) {
-        close(in);
-        return -1;
-    }
-    char buf[65536];
-    int failed = 0;
-    for (;;) {
-        ssize_t n = read(in, buf, sizeof(buf));
-        if (n < 0) {
-            if (errno == EINTR) { continue; }
-            failed = 1;
-            break;
-        }
-        if (n == 0) { break; }
-        ssize_t at = 0;
-        while (at < n) {
-            ssize_t w = write(out, buf + at, (size_t)(n - at));
-            if (w < 0) {
-                if (errno == EINTR) { continue; }
-                failed = 1;
-                break;
-            }
-            at += w;
-        }
-        if (failed) { break; }
-    }
-    close(in);
-    if (close(out) != 0) { failed = 1; }
-    if (failed) { return -1; }
-    return ks_copy_log_push(log, src, &st);
-}
-
-static int ks_remove_copied(const ks_copy_log *log) {
-    int failed = 0;
-    size_t i = log->len;
-    while (i > 0) {
-        i--;
-        const ks_copied_entry *entry = &log->items[i];
-        struct stat st;
-        if (lstat(entry->path, &st) != 0) {
-            if (errno == ENOENT) { continue; }
-            failed = 1;
-            continue;
-        }
-        if (st.st_dev != entry->dev || st.st_ino != entry->ino
-            || ((S_ISDIR(st.st_mode) != 0) != (entry->is_dir != 0))) {
-            failed = 1;
-            continue;
-        }
-        if (entry->is_dir) {
-            if (rmdir(entry->path) != 0) { failed = 1; }
-        } else if (unlink(entry->path) != 0) {
-            failed = 1;
-        }
-    }
-    return failed ? -1 : 0;
-}
-
-static int ks_remove_tree(const char *path, int depth) {
-    if (depth > 64) { return -1; }
-    struct stat st;
-    if (lstat(path, &st) != 0) { return -1; }
-    if (!S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
-        return unlink(path) == 0 ? 0 : -1;
-    }
-    DIR *dir = opendir(path);
-    if (dir == NULL) { return -1; }
-    struct dirent *ent;
-    int failed = 0;
-    while ((ent = readdir(dir)) != NULL) {
-        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) { continue; }
-        char child[PATH_MAX];
-        int n = snprintf(child, sizeof(child), "%s/%s", path, ent->d_name);
-        if (n <= 0 || (size_t)n >= sizeof(child) || ks_remove_tree(child, depth + 1) != 0) {
-            failed = 1;
-            break;
-        }
-    }
-    closedir(dir);
-    if (failed) { return -1; }
-    return rmdir(path) == 0 ? 0 : -1;
-}
-
 int32_t ks_trash_path_out(const uint8_t *path, uint64_t len, uint8_t *out, uint64_t cap) {
     if (path == NULL || len == 0 || len >= PATH_MAX) { return -1; }
     char original[PATH_MAX];
@@ -963,24 +809,9 @@ int32_t ks_trash_path_out(const uint8_t *path, uint64_t len, uint8_t *out, uint6
         break;
     }
     if (!chosen) { return -1; }
-    int moved = 0;
-    if (rename(original, files_path) == 0) {
-        moved = 1;
-    } else if (errno == EXDEV) {
-        ks_copy_log log = { NULL, 0, 0 };
-        if (ks_copy_tree(original, files_path, 0, &log) == 0) {
-            if (ks_remove_copied(&log) == 0) {
-                moved = 1;
-            } else {
-                free(log.items);
-                return -1;
-            }
-        } else {
-            (void)ks_remove_tree(files_path, 0);
-        }
-        free(log.items);
-    }
-    if (!moved) {
+    /* Only an atomic rename: copying to another file system and then deleting the source would
+     * lose whatever an app writes in between. EXDEV leaves the item where it is. */
+    if (rename(original, files_path) != 0) {
         unlink(info_path);
         return -1;
     }
@@ -996,6 +827,31 @@ int32_t ks_trash_path_out(const uint8_t *path, uint64_t len, uint8_t *out, uint6
 int32_t ks_trash_path(const uint8_t *path, uint64_t len) {
     return ks_trash_path_out(path, len, NULL, 0u);
 }
+
+/* Compares the item's file system with that of the Trash, or of the closest folder that
+ * already exists when the Trash was never created. */
+int32_t ks_trash_same_disk(const uint8_t *path, uint64_t len) {
+    if (path == NULL || len == 0 || len >= PATH_MAX) { return 0; }
+    char value[PATH_MAX];
+    memcpy(value, path, (size_t)len);
+    value[len] = '\0';
+    struct stat item;
+    if (lstat(value, &item) != 0) { return 0; }
+    char root[PATH_MAX];
+    char probe[PATH_MAX + 8];
+    ks_trash_root(root, sizeof(root));
+    snprintf(probe, sizeof(probe), "%s/files", root);
+    struct stat st;
+    while (stat(probe, &st) != 0) {
+        char *slash = strrchr(probe, '/');
+        if (errno != ENOENT || slash == NULL) { return 0; }
+        if (slash == probe) { return stat("/", &st) == 0 && st.st_dev == item.st_dev; }
+        *slash = '\0';
+    }
+    return st.st_dev == item.st_dev;
+}
+
+int64_t ks_newest_change(const uint8_t *path, uint64_t len) { return ks_tree_newest(path, len); }
 
 int32_t ks_has_full_disk_access(const uint8_t *home, uint64_t len) {
     (void)home;
