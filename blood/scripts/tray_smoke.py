@@ -25,6 +25,7 @@ PROPS = "org.freedesktop.DBus.Properties"
 
 class Watcher(dbus.service.Object):
     items = []
+    host = True
 
     @dbus.service.method(WATCHER, in_signature="s")
     def RegisterStatusNotifierItem(self, name):
@@ -32,7 +33,15 @@ class Watcher(dbus.service.Object):
 
     @dbus.service.method(PROPS, in_signature="ss", out_signature="v")
     def Get(self, _iface, name):
-        return dbus.Boolean(name == "IsStatusNotifierHostRegistered")
+        return dbus.Boolean(self.host and name == "IsStatusNotifierHostRegistered")
+
+    @dbus.service.signal(WATCHER)
+    def StatusNotifierHostUnregistered(self):
+        pass
+
+    @dbus.service.signal(WATCHER)
+    def StatusNotifierHostRegistered(self):
+        pass
 
 
 def pump(seconds):
@@ -148,8 +157,18 @@ def main():
 
             close_window()
             wait("hidden again", lambda: not windows())
+            watcher.host = False
+            watcher.StatusNotifierHostUnregistered()
+            wait("losing the panel, with the watcher still there, brings the window back", windows)
+            watcher.host = True
+            watcher.StatusNotifierHostRegistered()
+            pump(0.5)
+            close_window()
+            wait("hides again once a panel returns", lambda: not windows())
+            assert app.poll() is None
+
             bus.release_name(WATCHER)
-            wait("losing the panel brings the window back", lambda: windows())
+            wait("losing the watcher brings the window back", lambda: windows())
             count = len(watcher.items)
             bus.request_name(WATCHER)
             wait("registers again with the new panel", lambda: len(watcher.items) > count)
