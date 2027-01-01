@@ -54,10 +54,10 @@ Blood 0.0.20. Termos do domínio em [`../GLOSSARY.md`](../GLOSSARY.md).
   para não expor o corpo em argv. A origem do site vem de `KITSARA_SITE_URL` (padrão
   `https://kitsara.app`). O contrato está em `docs/PROTOCOLO-CONTRIBUIDORES.md` do repositório
   privado do site.
-- **Testes**: 98 testes Blood cobrindo SMC, sensores, histórico, topologia/telemetria Linux,
+- **Testes**: 105 testes Blood cobrindo SMC, sensores, histórico, topologia/telemetria Linux,
   potência do Overview, disponibilidade de potência, Storage, permissões, IA, workers de Storage,
-  contribuidor, limpeza, auditoria, validação de symlinks, comandos da UI e configuração curl via
-  stdin.
+  contribuidor, limpeza, auditoria, validação de symlinks, comandos da UI, medidores
+  (geometria segmentada, preenchimento e transição de valor) e configuração curl via stdin.
 
 ## Estrutura
 
@@ -65,9 +65,10 @@ Blood 0.0.20. Termos do domínio em [`../GLOSSARY.md`](../GLOSSARY.md).
 | --- | --- |
 | `main.blood` | Loop principal, amostragem de 1 s, workers de Storage e contribuidor, menu bar e janela |
 | `ui.blood` | Estado, mensagens e desenho da janela (Overview, abas, Storage, Settings, contribuidor) |
-| `ui_common.blood` | Estilos, ícones e componentes visuais compartilhados |
+| `ui_common.blood` | Estilos, ícones, componentes visuais compartilhados e medidores/gauge segmentados com transição de valor |
 | `ui_overview.blood` | Desenho de Overview, Cores, Processos, Sensores e Potência |
 | `ui_tests.blood` | Testes de estado, comandos e reconciliação de eventos da UI |
+| `meter_tests.blood` | Testes dos medidores: segmentos, preenchimento exato e spring de valor |
 | `telemetry.blood` | Sampler, snapshot, processos, núcleos, bateria, ventoinhas e potência |
 | `linux_telemetry.blood` | Leitura Linux via hwmon, thermal, powercap, /proc e /sys |
 | `history.blood` / `core_history.blood` | Buffers de 3 minutos do gráfico |
