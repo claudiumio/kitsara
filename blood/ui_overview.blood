@@ -1171,6 +1171,44 @@ fn power_info_row<Msg>(mut v: ui.View<Msg>, t: ui.Theme, key: str, label: str, v
     }
 }
 
+@derive(Copy, Eq) pub enum MemPressureTone { Faint, Neutral, Normal, Attention, Critical }
+
+fn mem_pressure_label(reading: MemPressureReading) -> str {
+    match reading {
+        .PsiSomeAvg10 { .. } => "Memory stall (PSI)",
+        .MemoryStatus { .. } => "Memory pressure",
+    }
+}
+
+fn mem_pressure_text(reading: MemPressureReading) -> str {
+    match reading {
+        .MemoryStatus { pct } => match pct {
+            .Some(pct) => {
+                let label = if pct <= 35.0 { "Low" } else if pct <= 70.0 { "Moderate" } else { "High" }
+                "${label} · ${fmt_percent(pct)}"
+            }
+            .None => "Unavailable".clone()
+        }
+        .PsiSomeAvg10 { pct } => match pct {
+            .Some(pct) => "${fmt_percent(pct)} · 10s avg"
+            .None => "Unavailable".clone()
+        }
+    }
+}
+
+fn mem_pressure_tone(reading: MemPressureReading) -> MemPressureTone {
+    match reading {
+        .MemoryStatus { pct } => match pct {
+            .Some(pct) => if pct > 70.0 { .Critical } else if pct > 35.0 { .Attention } else { .Normal }
+            .None => .Faint
+        }
+        .PsiSomeAvg10 { pct } => match pct {
+            .Some(_) => .Neutral
+            .None => .Faint
+        }
+    }
+}
+
 pub fn draw_power(mut v: ui.View<Msg>, s: AppState) {
     let t = kitsara_theme(s.settings.appearance.clone())
     let appearance = s.settings.appearance.clone()
@@ -1261,18 +1299,15 @@ pub fn draw_power(mut v: ui.View<Msg>, s: AppState) {
             if p.mem_total > 0u64 {
                 let used_frac = (p.mem_used.to_f32() / p.mem_total.to_f32()).clamp(0.0, 1.0)
                 power_meter_row(mut v, t, "mem", "Memory in use", "${fmt_bytes(p.mem_used)} / ${fmt_bytes(p.mem_total)}", .Some(used_frac), used_frac >= 0.85, accent, true)
-                let pressure_txt = match p.mem_pressure_pct {
-                    .Some(pct) => {
-                        let label = if pct <= 35.0 { "Low" } else if pct <= 70.0 { "Moderate" } else { "High" }
-                        "${label} · ${fmt_percent(pct)}"
-                    }
-                    .None => "Unavailable".clone()
+                let pressure_txt = mem_pressure_text(p.mem_pressure)
+                let pressure_ink = match mem_pressure_tone(p.mem_pressure) {
+                    .Faint => faint_color()
+                    .Neutral => ink_color()
+                    .Normal => normal_c
+                    .Attention => atencao_c
+                    .Critical => critico_c
                 }
-                let pressure_ink = match p.mem_pressure_pct {
-                    .Some(pct) => if pct > 70.0 { critico_c } else if pct > 35.0 { atencao_c } else { normal_c }
-                    .None => faint_color()
-                }
-                power_info_row(mut v, t, "memp", "Memory pressure", pressure_txt, pressure_ink, true)
+                power_info_row(mut v, t, "memp", mem_pressure_label(p.mem_pressure), pressure_txt, pressure_ink, true)
                 power_info_row(mut v, t, "swap", "Swap in use", fmt_bytes(p.swap_used), ink_color(), false)
             } else {
                 v.spacer("mem-unavail-gap", .Hug, .Fixed { pt: 8.0 })
