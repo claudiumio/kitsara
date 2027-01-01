@@ -54,7 +54,7 @@ Blood 0.0.20. Termos do domínio em [`../GLOSSARY.md`](../GLOSSARY.md).
   para não expor o corpo em argv. A origem do site vem de `KITSARA_SITE_URL` (padrão
   `https://kitsara.app`). O contrato está em `docs/PROTOCOLO-CONTRIBUIDORES.md` do repositório
   privado do site.
-- **Testes**: 91 testes Blood cobrindo SMC, sensores, histórico, topologia/telemetria Linux,
+- **Testes**: 92 testes Blood cobrindo SMC, sensores, histórico, topologia/telemetria Linux,
   potência do Overview, disponibilidade de potência, Storage, permissões, IA, workers de Storage,
   contribuidor, limpeza, auditoria, validação de symlinks, comandos da UI e configuração curl via
   stdin.
@@ -147,7 +147,7 @@ O identificador é `br.com.claudio.kitsara`.
 
 ## O que ainda falta
 
-- **macOS**: `blood check`, `blood test` (89/89) e `blood build` passaram também no macOS arm64;
+- **macOS**: `blood check`, `blood test` (89/89 naquela rodada) e `blood build` passaram também no macOS arm64;
   o binário subiu e permaneceu ativo num smoke com home isolado. A captura visual desta rodada
   foi feita no Linux/Xvfb, não numa janela macOS.
 - **Linux**: a bandeja foi testada com o painel simulado e com o do XFCE em X11; KDE, GNOME,
