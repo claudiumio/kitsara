@@ -196,6 +196,7 @@ fn http_post(path: str, body: str) -> HttpOutcome needs { std.sys.Process, std.s
     }
     let closed = try { std.sys.PipeChild.close(move child)? } catch { std.sys.IoError { .. } => return .Network }
     if closed.timed_out { return .Network }
+    if !(closed.status is std.sys.Exit.Code { code: 0u8 }) { return .Network }
     let stdout_text = std.bytes.Bytes.to_str(collected) catch { std.Malformed { .. } => return .BadResponse }
     let parts = std.text.split(stdout_text, "\nKITSARA_STATUS:")
     if parts.len() < 2u64 { return .Network }
@@ -206,6 +207,7 @@ fn http_post(path: str, body: str) -> HttpOutcome needs { std.sys.Process, std.s
 }
 
 fn parse_error_code(status: u64, body: str) -> ContributorErr {
+    if status == 0u64 { return .Network }
     let code = std.json.decode<ErrorBody>(body) catch { std.json.Bad { .. } => ErrorBody { error: "" } }
     if code.error == "invalid_email" { return .InvalidEmail }
     if code.error == "invalid_code" { return .InvalidCode }
