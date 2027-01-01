@@ -454,6 +454,11 @@ test "scan lists items on another disk without offering them" {
             let root = t.path().clone()
             defer std.r#test.TempDir.close_quiet(move t)
             if Platform.ks_trash_same_disk(std.bytes.of_str(root.clone())) != 1i32 {
+                let h = std.r#test.TempDir.new_in("/tmp".clone(), "kitsara-disk-home".clone())?
+                defer std.r#test.TempDir.close_quiet(move h)
+                let hroot = h.path().clone()
+                std.sys.Env.Test.set("HOME", hroot.clone())
+                std.sys.Env.Test.set("XDG_DATA_HOME", "${hroot}/.local/share".clone())
                 assert shell_ok(TEMP_FIXTURE.clone(), root.clone())
                 let changed = Platform.ks_newest_change(std.bytes.of_str("${root}/tmp/idle".clone())).to_u64()
                 let scan = scan_temp_fixture(root.clone(), changed + 3u64 * DAY_SECS)
@@ -464,6 +469,28 @@ test "scan lists items on another disk without offering them" {
                     assert !it.selectable && it.reason == OTHER_DISK_REASON
                 }
                 assert seen && scan.safe_bytes == 0u64
+
+                let idle = "${root}/tmp/idle".clone()
+                let request = CleanupRequest { scan_id: "scan-temp".clone(), item_ids: [idle.clone()], safe_only: false }
+                let (out, _) = clean_system_request(scan.clone(), request, "${root}/home".clone(), "${root}/tmp".clone(), changed + 3u64 * DAY_SECS)
+                assert out.moved == 0u64 && out.failed == 1u64
+                assert std.sys.Fs.exists("${idle}/data/a".clone())?
+                let left = 0u64
+                for entry in audit_load().view_of() {
+                    if entry.error == "Left in place: this item is not eligible for cleanup" { left += 1u64 }
+                }
+                assert left == 1u64
+
+                // Automatic cleanup skips items that were never selectable instead of logging them as left in place.
+                let auto = CleanupRequest { scan_id: "scan-temp".clone(), item_ids: [], safe_only: true }
+                let (auto_out, _) = clean_system_request(scan, auto, "${root}/home".clone(), "${root}/tmp".clone(), changed + 3u64 * DAY_SECS)
+                assert auto_out.moved == 0u64 && auto_out.failed == 0u64
+                assert std.sys.Fs.exists("${idle}/data/a".clone())?
+                let left_after = 0u64
+                for entry in audit_load().view_of() {
+                    if entry.error == "Left in place: this item is not eligible for cleanup" { left_after += 1u64 }
+                }
+                assert left_after == 1u64
             }
         }
     }
