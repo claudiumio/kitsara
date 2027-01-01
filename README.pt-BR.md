@@ -36,9 +36,16 @@ Kitsara vem da raposa fennec. As orelhas grandes funcionam como radiadores de ca
 
 ## Download e requisitos
 
-Ainda não há releases publicadas. Compile a partir do código com os passos abaixo; no Debian e no Ubuntu você também pode gerar um pacote `.deb` localmente.
+A [release 0.1.0](https://github.com/claudiumio/kitsara/releases/tag/v0.1.0) publica o pacote Linux amd64 `kitsara_0.1.0_amd64.deb` e os checksums em `SHA256SUMS`. Ele exige Linux amd64 em Ubuntu 24.04+ ou Debian 13+ (glibc 2.38 ou mais nova), display X11 e driver Vulkan. Esta release não traz binário macOS assinado; no macOS, compile a partir do código com os passos abaixo. No Linux você também pode compilar a partir do código ou gerar o pacote `.deb` localmente.
 
-Requisitos:
+```bash
+curl -LO https://github.com/claudiumio/kitsara/releases/download/v0.1.0/kitsara_0.1.0_amd64.deb
+curl -LO https://github.com/claudiumio/kitsara/releases/download/v0.1.0/SHA256SUMS
+sha256sum -c SHA256SUMS
+sudo apt install ./kitsara_0.1.0_amd64.deb
+```
+
+Para compilar a partir do código, os requisitos são:
 
 - **Blood 0.0.20** no `PATH` (`~/.blood/bin`)
 - **Clang**. No Linux, use o wrapper de Clang do repositório via `BLOOD_CC`; o pacote `ui` 0.0.20 fixado exige Clang 19 ou mais novo.

@@ -36,9 +36,16 @@ Kitsara 得名于耳廓狐。它的大耳朵能充当散热器，这与应用关
 
 ## 下载与要求
 
-目前还没有发布版本。请按下面的步骤从源代码构建；在 Debian 和 Ubuntu 上也可以在本地生成 `.deb` 包。
+[0.1.0 发布版](https://github.com/claudiumio/kitsara/releases/tag/v0.1.0)提供 Linux amd64 软件包 `kitsara_0.1.0_amd64.deb` 和校验和文件 `SHA256SUMS`。它需要 Ubuntu 24.04+ 或 Debian 13+ 上的 Linux amd64（glibc 2.38 或更新版本）、X11 显示和 Vulkan 驱动。此发布版没有签名的 macOS 二进制文件；在 macOS 上，请按下面的步骤从源代码构建。在 Linux 上也可以从源代码构建或在本地生成 `.deb` 包。
 
-要求：
+```bash
+curl -LO https://github.com/claudiumio/kitsara/releases/download/v0.1.0/kitsara_0.1.0_amd64.deb
+curl -LO https://github.com/claudiumio/kitsara/releases/download/v0.1.0/SHA256SUMS
+sha256sum -c SHA256SUMS
+sudo apt install ./kitsara_0.1.0_amd64.deb
+```
+
+从源代码构建需要：
 
 - **Blood 0.0.20** 位于 `PATH` 中（`~/.blood/bin`）
 - **Clang**。在 Linux 上，通过 `BLOOD_CC` 使用仓库提供的 Clang 包装脚本；固定的 `ui` 0.0.20 包需要 Clang 19 或更新版本。

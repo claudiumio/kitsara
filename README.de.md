@@ -36,9 +36,16 @@ Kitsara ist nach dem Fennek benannt. Seine großen Ohren wirken als Wärmeabstra
 
 ## Download und Voraussetzungen
 
-Es gibt noch keine veröffentlichten Releases. Baue die App mit den folgenden Schritten aus dem Quellcode; unter Debian und Ubuntu kannst du auch lokal ein `.deb`-Paket erzeugen.
+Das [Release 0.1.0](https://github.com/claudiumio/kitsara/releases/tag/v0.1.0) veröffentlicht das Linux-amd64-Paket `kitsara_0.1.0_amd64.deb` und die Prüfsummen in `SHA256SUMS`. Es benötigt Linux amd64 auf Ubuntu 24.04+ oder Debian 13+ (glibc 2.38 oder neuer), eine X11-Anzeige und einen Vulkan-Treiber. Dieses Release enthält kein signiertes macOS-Binary; unter macOS baust du die App mit den folgenden Schritten aus dem Quellcode. Unter Linux kannst du auch aus dem Quellcode bauen oder das `.deb`-Paket lokal erzeugen.
 
-Voraussetzungen:
+```bash
+curl -LO https://github.com/claudiumio/kitsara/releases/download/v0.1.0/kitsara_0.1.0_amd64.deb
+curl -LO https://github.com/claudiumio/kitsara/releases/download/v0.1.0/SHA256SUMS
+sha256sum -c SHA256SUMS
+sudo apt install ./kitsara_0.1.0_amd64.deb
+```
+
+Für den Bau aus dem Quellcode gelten diese Voraussetzungen:
 
 - **Blood 0.0.20** im `PATH` (`~/.blood/bin`)
 - **Clang**. Unter Linux den Clang-Wrapper des Repositorys über `BLOOD_CC` verwenden; das festgelegte Paket `ui` 0.0.20 benötigt Clang 19 oder neuer.
