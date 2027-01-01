@@ -1,28 +1,48 @@
 # Kitsara
 
-Temperatura do computador na barra de menus, para macOS (Apple Silicon) e Linux. O nome vem da raposa fennec: as orelhas grandes funcionam como radiadores de calor.
+**Languages:** **English** · [Português (Brasil)](README.pt-BR.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-Versão **0.1.0**. O app é escrito na linguagem **Blood**. Código, plataformas, dados e pendências estão em [`blood/README.md`](blood/README.md); termos do domínio em [`GLOSSARY.md`](GLOSSARY.md), decisões de arquitetura em [`docs/adr/`](docs/adr/), e a licença é [MIT](LICENSE).
+Kitsara shows the computer's temperature in the menu bar or system tray. It runs on macOS (Apple Silicon) and Linux, and shows the sensors, fans, power, memory pressure, and processes behind the reading. Version **0.1.0**, written in the Blood language. The app is MIT-licensed and has no license key, paywall, or lite mode.
 
-## O que faz
+## Benefits
 
-- Mostra a temperatura na barra de menus, colorida pelo estado (normal, atenção, quente, crítico), com ícone da raposa e animação conforme a temperatura.
-- Visão geral com temperatura geral, CPU, GPU, memória e consumo; painel de energia com clocks, ventoinhas, bateria e pressão de memória.
-- Histórico de 3 minutos e temperatura por núcleo (eficiência, performance e Super Cores no macOS).
-- Processos ordenados por CPU, memória ou nome; sensores com busca e filtro por grupo.
-- Consumo por domínio de energia e frequências dos clusters.
-- Aviso nativo quando a temperatura fica crítica, com silêncio de 5 minutos entre avisos.
-- Storage com limpeza para a Lixeira, auditoria em `cleanup-log.jsonl` (500 últimas entradas) e limpeza automática semanal opcional.
-- Sem licença, paywall nem modo lite; quem faz uma doação pelo site pode ativar o selo de contribuidor nas Configurações com o e-mail e um código de 6 dígitos enviado por e-mail.
-- Configurações de aparência, cores térmicas, animações, layout do Overview, menu bar e contribuidor.
+- The current temperature stays visible in the menu bar or tray, colored by state, so you can check it without opening the window.
+- The window shows what is producing the heat: per-core temperatures, power by domain, fans, battery, memory pressure, and processes sorted by CPU or memory.
+- Storage cleanup moves items to the Trash and records an audit log, so you can trace what was removed. Weekly automatic cleanup is optional and off by default.
+- Missing sensors stay empty instead of showing a guessed number. The app only observes and never changes frequency, voltage, or fan speed.
+- Every feature is available without paying, and the source is MIT-licensed.
 
-No Linux, os sensores vêm de `hwmon`, `thermal_zone`, `powercap`/RAPL, `/proc` e `/sys`.
+## What it does
 
-## Requisitos
+- Shows temperature in the menu bar or tray, colored by state: normal, attention, hot, critical. The fox icon and its animation follow the temperature.
+- Overview with overall temperature, CPU, GPU, memory, and power consumption; power panel with clocks, fans, battery, and memory pressure.
+- Three-minute history and temperature per core: efficiency, performance, and Super Cores on macOS.
+- Processes sorted by CPU, memory, or name; sensors with search and filter by group.
+- Power consumption by domain and cluster frequencies.
+- Native alert when the temperature becomes critical, with a five-minute silence between alerts.
+- Storage moves selected items to the Trash, writes an audit log to `cleanup-log.jsonl` with the last 500 entries, and offers optional weekly automatic cleanup, off by default. The optional local AI helper `kitsara-ai` receives only item metadata and suggests explanations and priorities; it never changes risk, selection, or paths. Without the helper, built-in rules do the work.
+- Settings for appearance, thermal colors, animations, Overview layout, menu bar, and the contributor badge.
+- On Linux, sensors come from `hwmon`, `thermal_zone`, `powercap`/RAPL, `/proc`, and `/sys`.
 
-- **Blood 0.0.20** no `PATH` (`~/.blood/bin`)
-- **Clang** (no Linux, use o wrapper de Clang do repositório via `BLOOD_CC`)
-- **macOS em Apple Silicon** ou **Linux** com display X11 e `curl` (Xvfb em servidor)
+## Why it exists
+
+Kitsara started in December 2026 as a macOS menu bar app for Apple Silicon. It was built for a simple case: the machine heats up during heavy work, and you want to see the temperature at a glance and find out what is using the CPU. The menu bar shows the current thermal state, and the window shows the sensors, power, and processes behind it.
+
+On 2026-12-26 the app was rewritten in Blood and released as open source under MIT, with a Linux port. The earlier Tauri 2 app required a license and had a lite mode; both were removed in the rewrite, as recorded in [ADR 0002](docs/adr/0002-sem-licenca-contribuicao-voluntaria.md). The split between the public app and the private site is recorded in [ADR 0001](docs/adr/0001-app-em-blood-no-repo-publico.md).
+
+## Name
+
+Kitsara is named after the fennec fox. Its large ears work as heat radiators, which matches the app's focus on temperature. The fox is the default menu bar icon, and its animation changes with the thermal state.
+
+## Download and requirements
+
+There are no published releases yet. Build from source with the steps below; on Debian and Ubuntu you can also generate a `.deb` package locally.
+
+Requirements:
+
+- **Blood 0.0.20** on `PATH` (`~/.blood/bin`)
+- **Clang**. On Linux, use the repository's Clang wrapper through `BLOOD_CC`; the pinned `ui` 0.0.20 package needs Clang 19 or newer.
+- **macOS on Apple Silicon**, or **Linux** with an X11 display and `curl`. On a headless server, run under Xvfb.
 
 ```bash
 curl -fsSL https://blood-lang.org/install.sh -o /tmp/install-blood.sh
@@ -30,43 +50,58 @@ sh /tmp/install-blood.sh --version 0.0.20
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
-## Construir, testar e rodar
+## Build, test, and run
 
 ```bash
 cd blood
-blood pkg fetch                              # baixa as dependências travadas em package.lock
+blood pkg fetch                              # downloads the dependencies pinned in package.lock
 blood check
 blood test
 export BLOOD_CC="$PWD/scripts/blood-cc.sh"   # Linux
 blood build kitsara.main -o /tmp/kitsara-ui
-KITSARA_SHOW=1 /tmp/kitsara-ui               # no Linux a janela abre por padrão
+KITSARA_SHOW=1 /tmp/kitsara-ui               # on Linux the window opens by default
 ```
 
-No macOS sem `KITSARA_SHOW`, o app sobe só com o item na barra de menus: clique esquerdo abre e fecha a janela, clique direito abre "Open Kitsara" e "Quit Kitsara". No Linux a janela abre junto com o ícone de bandeja; fechar a janela a esconde e, sem bandeja disponível, encerra o app.
+On macOS without `KITSARA_SHOW`, the app starts with only the menu bar item: left-click opens and closes the window, right-click opens "Open Kitsara" and "Quit Kitsara". On Linux the window opens with the tray icon; closing the window hides it, and without a tray the app quits.
 
-### Pacote para Debian e Ubuntu
+### Debian and Ubuntu package
 
 ```bash
-sudo scripts/install_wgpu.sh    # wgpu-native fixado, em /usr/local
-scripts/package_deb.sh          # gera dist/kitsara_0.1.0_amd64.deb
+cd blood
+sudo scripts/install_wgpu.sh    # pinned wgpu-native, installed in /usr/local
+scripts/package_deb.sh          # builds dist/kitsara_0.1.0_amd64.deb
 sudo apt install ./dist/kitsara_0.1.0_amd64.deb
 ```
 
-Gerado no Ubuntu 24.04, o pacote exige glibc 2.38 ou mais nova (Ubuntu 24.04+, Debian 13+).
+The package is built on Ubuntu 24.04 and requires glibc 2.38 or newer (Ubuntu 24.04+, Debian 13+).
 
-O CI em `.github/workflows/blood.yml` também gera, instala e testa esse pacote. Além disso, roda `blood pkg fetch`, `blood check` e `blood test` no Linux a cada pull request e em `main`.
+The CI workflow in `.github/workflows/blood.yml` also builds, installs, and tests this package. It runs `blood pkg fetch`, `blood check`, and `blood test` on Linux for every pull request and on `main`.
 
-## Estrutura
+## Structure
 
-- `blood/`: app em Blood — código (`.blood`), shims nativos (`platform/macos.m`, `platform/linux.c`, `platform/linux_tray.c`), wrapper de Clang e 94 testes.
-- [`blood/README.md`](blood/README.md): módulos, plataformas, dados de configuração e o que ainda falta.
-- [`GLOSSARY.md`](GLOSSARY.md): termos do domínio usados no código e na documentação.
-- [`docs/adr/`](docs/adr/): decisões de arquitetura (app em Blood no repo público, site no privado; sem licença, contribuição voluntária).
+- `blood/`: the Blood app, with source (`.blood`), native shims (`platform/macos.m`, `platform/linux.c`, `platform/linux_tray.c`), the Clang wrapper, and the Blood tests.
+- [`blood/README.md`](blood/README.md): modules, platforms, configuration data, and what is still missing.
+- [`GLOSSARY.md`](GLOSSARY.md): domain terms used in the code and documentation.
+- [`docs/adr/`](docs/adr/): architecture decisions (Blood app in the public repository, site in the private one; no license, voluntary contributions).
 
-## Limites
+## Limits
 
-- Cada chip expõe sensores diferentes; quando um sensor não existe, o app mostra vazio em vez de inventar número.
-- A lista de processos mostra o top 40 por CPU e o top 15 por memória, não o conjunto completo do sistema.
-- O app só observa. Não altera frequência, voltagem nem ventoinha.
-- Blood é pré-alpha: biblioteca de criptografia/TLS e runtime não são auditados. `blood/package.lock` está fixado na 0.0.20.
-- No Linux ainda falta um pacote para arm64; no macOS falta o bundle assinado/notarizado. Detalhes em [`blood/README.md`](blood/README.md).
+- Each chip exposes different sensors. When a sensor does not exist, the app shows it as empty instead of inventing a number.
+- The process list shows the top 40 by CPU and the top 15 by memory, not the full list of system processes.
+- The app only observes. It does not change frequency, voltage, or fan speed.
+- Blood is pre-alpha: its cryptography and TLS library and its runtime are not audited. `blood/package.lock` is pinned to 0.0.20.
+- Linux does not have an arm64 package yet, and macOS does not have a signed or notarized bundle yet. Details are in [`blood/README.md`](blood/README.md).
+
+## License
+
+Kitsara is released under the [MIT License](LICENSE). Copyright (c) 2026 Claudio Rocha Júnior.
+
+## Support and contributing
+
+Kitsara is free and open source under MIT. There is no license key, paywall, or lite mode, and every feature is available without paying.
+
+**Voluntary contributions.** Contributions are handled by the Kitsara website, which records one-time or monthly donations through Stripe. The app uses `https://kitsara.app` by default; set `KITSARA_SITE_URL` to point it to another origin. After contributing, open Settings, enter the same email, request a six-digit code, and confirm it to get the contributor badge. Contributions do not unlock features. The website and payment integration live in a separate private repository, as described in [ADR 0001](docs/adr/0001-app-em-blood-no-repo-publico.md).
+
+**Paid support.** A small optional paid support service is being considered and is not available yet. There is no paid support plan, price, checkout, or support tier today. The app itself remains free and without a paywall.
+
+**Code and issues.** Issues and pull requests are welcome in this repository. Run `blood check` and `blood test` before sending a change. The CI workflow in `.github/workflows/blood.yml` runs `blood pkg fetch`, `blood check`, and `blood test` on Linux for every pull request and on `main`, and builds, installs, and tests the `.deb` package.
