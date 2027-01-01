@@ -54,6 +54,33 @@ test "contributor verify parse handles contributor, invalid code and errors" {
     }
 }
 
+test "contributor parse maps curl status 000 to network" {
+    match parse_request_outcome(0u64, "".clone()) {
+        .Sent => assert false
+        .Err { error } => assert error is .Network
+    }
+    match parse_verify_outcome(0u64, "".clone()) {
+        .Contributor => assert false
+        .InvalidCode => assert false
+        .Err { error } => assert error is .Network
+    }
+}
+
+test "contributor request and verify report network when site is unreachable" {
+    provide { std.sys.Env.Test, std.sys.SystemProcess } {
+        std.sys.Env.Test.set("KITSARA_SITE_URL", "http://127.0.0.1:1")
+        match request_contributor_code("owner@example.com".clone()) {
+            .Sent => assert false
+            .Err { error } => assert error is .Network
+        }
+        match verify_contributor_code("owner@example.com".clone(), "123456".clone()) {
+            .Contributor => assert false
+            .InvalidCode => assert false
+            .Err { error } => assert error is .Network
+        }
+    }
+}
+
 test "contributor input normalizes email and keeps six digits" {
     assert normalize_email("  Owner@Example.COM ".clone()) == "owner@example.com"
     assert sanitize_contributor_code("12a3-4567".clone()) == "123456"
