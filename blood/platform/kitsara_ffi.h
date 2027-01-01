@@ -69,7 +69,9 @@ uint64_t ks_mem_swap_used(void);
 /* Battery info: kind 0 percent or -1, 1 charging, 2 plugged, 3 present. */
 int32_t ks_battery(int32_t kind);
 
-/* Memory pressure percent (0..100) as Activity Monitor shows it, -1 unavailable. */
+/* Memory pressure reading (0..100), -1 unavailable. macOS: 100 - kern.memorystatus_level
+   (share of RAM not available). Linux: PSI "some avg10" from /proc/pressure/memory
+   (share of the last 10 s with tasks stalled on memory). */
 int32_t ks_mem_pressure_pct(void);
 /* GPU cores reported by AGXAccelerator, 0 when unavailable. */
 uint64_t ks_gpu_cores(void);

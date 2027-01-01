@@ -359,8 +359,8 @@ fn draw_sidebar(mut v: ui.View<Msg>, s: AppState, accent: ui.Color, status_ink: 
                 pad: ui.Insets { left: 20.0, top: 28.0, right: 20.0, bottom: 0.0, specified: true },
             }) { mut v =>
                 v.text_box("side-now-label", "Now", .Fixed { pt: 120.0 }, .Hug, now_style)
-                let temp_w = match s.snap.general_c { .Some(_) => temp_display_width(s.snap.general_c, 38.0), .None => 26.0 }
-                let temp_txt = match s.snap.general_c { .Some(v) => fmt_number(v, 1u64), .None => "-".clone() }
+                let temp_w = match s.snap.general_c { .Some(_) => temp_display_width(s.snap.general_c, 38.0), .None => 48.0 }
+                let temp_txt = match s.snap.general_c { .Some(v) => fmt_number(v, 1u64), .None => "—".clone() }
                 v.row("side-temp-row", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Baseline }) { mut v =>
                     v.text_box("side-temp", temp_txt, .Fixed { pt: temp_w }, .Hug, temp_style)
                     v.text("side-unit", "°C", unit_style)
@@ -893,7 +893,7 @@ fn draw_storage_tab(mut v: ui.View<Msg>, s: AppState, card: ui.StyleId, list: ui
                     }
                     v.row("empty-ai-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
                         v.text_box("empty-ai-label", "AI", .Fill, .Hug, side_label_st)
-                        v.text_box("empty-ai-val", "Checking…", .Hug, .Hug, side_val_st)
+                        v.text_box("empty-ai-val", "After a scan", .Hug, .Hug, side_val_st)
                     }
                     v.row("empty-trash-row", ui.Box { gap: 8.0, align: .Center, h: .Hug }) { mut v =>
                         v.text_box("empty-trash-label", "Trash", .Fill, .Hug, side_label_st)
@@ -1377,7 +1377,7 @@ fn settings_block_size_label(id: str, size: str) -> str {
 }
 
 fn settings_tab_width(i: u64) -> f32 {
-    if i == 0u64 { 100.0 } else if i == 1u64 { 84.0 } else if i == 2u64 { 88.0 } else { 118.0 }
+    if i == 0u64 { 100.0 } else if i == 1u64 { 84.0 } else if i == 2u64 { 88.0 } else { 134.0 }
 }
 
 fn settings_toggle_visual<Msg>(mut v: ui.View<Msg>, key: str, checked: bool, accent: ui.Color) {
@@ -1786,7 +1786,9 @@ fn draw_settings_tab(mut v: ui.View<Msg>, s: AppState, card: ui.StyleId, title: 
                                     if tray.reactive_temperature {
                                         v.rect("sm-preview-dot", ui.Box { style: preview_dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
                                     }
-                                    v.text_box("sm-preview-temp", fmt_tray_temp(s.snap.general_c), .Hug, .Hug, preview_temp)
+                                    let tray_txt = fmt_tray_temp(s.snap.general_c)
+                                    let tray_w = v.measure_text(tray_txt.clone(), ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 10.0
+                                    v.text_box("sm-preview-temp", tray_txt, .Fixed { pt: tray_w }, .Hug, preview_temp)
                                 }
                                 if !tray.show_fox && !tray.show_temperature {
                                     v.text_box("sm-preview-hidden", "Hidden", .Hug, .Hug, preview_hidden)

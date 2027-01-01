@@ -931,7 +931,7 @@ fn linux_chip_identity() -> ChipInfo needs { std.sys.Fs, Platform } {
             .None => "Linux".clone()
         }
     }
-    let memory_gb = Platform.ks_sys_u64(0) / 1073741824u64
+    let memory_gb = memory_gb_round(Platform.ks_sys_u64(0))
     ChipInfo { brand, model, memory_gb, cores: 0u64, gpu_cores: 0u64, core_gaps: [] }
 }
 
@@ -947,7 +947,7 @@ pub fn linux_sampler_open() -> Option<LinuxSampler> needs { std.sys.Fs, Platform
         warnings.push("No CPU temperature sensor is exposed by this kernel. Load coretemp (Intel) or k10temp (AMD).".clone())
     }
     if Platform.ks_mem_pressure_pct() < 0i32 {
-        warnings.push("Memory pressure needs a kernel with PSI support.".clone())
+        warnings.push("Memory stall (PSI) needs a kernel with PSI support.".clone())
     }
     let rapl = linux_detect_rapl_from(LINUX_POWERCAP_ROOT.clone())
     let mut_logical = Platform.ks_sys_u64(1)
@@ -1057,7 +1057,9 @@ pub fn LinuxSampler.collect(move s: LinuxSampler) -> (Snapshot, LinuxSampler) ne
     let mem_used = Platform.ks_mem_used()
     let swap_used = Platform.ks_mem_swap_used()
     let pressure_raw = Platform.ks_mem_pressure_pct()
-    let mem_pressure_pct: Option<f32> = if pressure_raw >= 0i32 { Option<f32>.Some(pressure_raw.to_f32()) } else { Option<f32>.None }
+    let mem_pressure = MemPressureReading.PsiSomeAvg10 {
+        pct: if pressure_raw >= 0i32 { Option<f32>.Some(pressure_raw.to_f32()) } else { Option<f32>.None },
+    }
     let gpu_busy_value: Option<f32> = linux_gpu_usage_from(sensors.gpu_busy.clone())
     let gpu_usage_available = gpu_busy_value is .Some(_)
     let gpu_usage = match gpu_busy_value { .Some(v) => v, .None => 0.0 }
@@ -1101,7 +1103,7 @@ pub fn LinuxSampler.collect(move s: LinuxSampler) -> (Snapshot, LinuxSampler) ne
         mem_used,
         mem_total,
         swap_used,
-        mem_pressure_pct,
+        mem_pressure,
         battery_percent,
         battery_charging: Platform.ks_battery(1) != 0i32,
         battery_plugged,
