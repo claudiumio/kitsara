@@ -6,34 +6,50 @@ pub const CORE_HISTORY_LEN: u64 = 90u64
 pub struct CoreHistorySample {
     pub label: str,
     pub values: Vec<f32>,
+    /// Ticks since each value was read, in the same order as `values`.
+    pub ages: Vec<u64>,
 }
 
 pub fn core_history_push(history: Vec<CoreHistorySample>, cores: Vec<CoreReading>) -> Vec<CoreHistorySample> {
     let out: Vec<CoreHistorySample> = []
     for core in cores.view_of() {
         let vals: Vec<f32> = []
+        let ages: Vec<u64> = []
         for entry in history.view_of() {
             if entry.label == core.label {
-                let start = if entry.values.len() > CORE_HISTORY_LEN - 1u64 { entry.values.len() - (CORE_HISTORY_LEN - 1u64) } else { 0u64 }
-                let i = start
+                // Every tick ages the line, so it also empties while a core has no reading.
+                let i = 0u64
                 while i < entry.values.len() {
-                    vals.push(entry.values[i])
+                    let age = entry.ages[i] + 1u64
+                    if age < CORE_HISTORY_LEN {
+                        vals.push(entry.values[i])
+                        ages.push(age)
+                    }
                     i += 1u64
                 }
             }
         }
         match core.temp_c {
-            .Some(t) => if std.f32.is_finite(t) { vals.push(t) },
+            .Some(t) => if std.f32.is_finite(t) {
+                vals.push(t)
+                ages.push(0u64)
+            },
             .None => {}
         }
-        out.push(CoreHistorySample { label: core.label.clone(), values: vals })
+        out.push(CoreHistorySample { label: core.label.clone(), values: vals, ages })
     }
     out
 }
 
-pub fn core_history_values(history: Vec<CoreHistorySample>, label: str) -> Vec<f32> {
+pub fn core_history_line(history: Vec<CoreHistorySample>, label: str) -> CoreHistorySample {
     for entry in history.view_of() {
-        if entry.label == label { return entry.values.clone() }
+        if entry.label == label { return entry.clone() }
     }
-    []
+    CoreHistorySample { label: label.clone(), values: [], ages: [] }
+}
+
+/// Where a reading sits on the 90-second sparkline: 0 is the left edge, 1 is this tick.
+pub fn core_history_x(age: u64) -> f32 {
+    if age >= CORE_HISTORY_LEN { return 0.0 }
+    (CORE_HISTORY_LEN - 1u64 - age).to_f32() / (CORE_HISTORY_LEN - 1u64).to_f32()
 }

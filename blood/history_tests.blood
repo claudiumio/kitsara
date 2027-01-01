@@ -39,13 +39,21 @@ test "history drops samples older than three minutes after sleep" {
     assert clock_back[0u64].temp_c == 61.0
 }
 
+test "history empties while the sensors return nothing" {
+    let h: Vec<HistorySample> = [hs(50.0, 1000u64), hs(52.0, 1100u64)]
+    assert history_prune(h.clone(), 1100u64).len() == 2u64
+    let later = history_prune(h.clone(), 1001u64 + HISTORY_SPAN_SECS)
+    assert later.len() == 1u64 && later[0u64].temp_c == 52.0
+    assert history_prune(h, 1101u64 + HISTORY_SPAN_SECS).is_empty()
+}
+
 test "history stats summarise min, average and max" {
     assert history_stats([]) is .None
     let h: Vec<HistorySample> = []
     h.push(hs(50.0, 1u64))
     h.push(hs(60.0, 2u64))
     h.push(hs(55.0, 3u64))
-    match history_stats(h.clone()) {
+    match history_stats(h) {
         .Some(st) => {
             assert st.min_c == 50.0
             assert st.max_c == 60.0
@@ -54,7 +62,61 @@ test "history stats summarise min, average and max" {
         }
         .None => assert false
     }
-    let vals = history_values(h)
-    assert vals.len() == 3u64
-    assert vals[1u64] == 60.0
+}
+
+test "core history empties while a core has no reading" {
+    let core = CoreReading {
+        kind: .Performance, label: "P1".clone(), temp_c: Option<f32>.Some(50.0),
+        usage_pct: Option<f32>.None, freq_mhz: Option<u32>.None, keys: [],
+    }
+    let h = core_history_push([], [core.clone()])
+    let gap = core.clone()
+    gap.temp_c = Option<f32>.None
+    let i = 0u64
+    while i < CORE_HISTORY_LEN - 1u64 {
+        h = core_history_push(h, [gap.clone()])
+        i += 1u64
+    }
+    assert core_history_line(h.clone(), "P1".clone()).values.len() == 1u64
+    h = core_history_push(h, [gap.clone()])
+    assert core_history_line(h, "P1".clone()).values.is_empty()
+
+    // Every other reading missing: the line keeps what it did read in the last 90 ticks.
+    let mixed: Vec<CoreHistorySample> = []
+    let k = 0u64
+    while k < 200u64 {
+        mixed = core_history_push(mixed, [if k % 2u64 == 0u64 { core.clone() } else { gap.clone() }])
+        k += 1u64
+    }
+    assert core_history_line(mixed, "P1".clone()).values.len() == CORE_HISTORY_LEN / 2u64
+}
+
+test "history chart places samples by time and breaks at gaps" {
+    let now = 1000u64 + HISTORY_SPAN_SECS
+    assert history_x(1000u64, now) == 0.0
+    assert history_x(1090u64, now) == 0.5
+    assert history_x(now, now) == 1.0
+    assert history_x(now + 5u64, now) == 1.0
+    assert history_x(900u64, now) == 0.0
+    assert !history_gap(1000u64, 1001u64)
+    assert !history_gap(1000u64, 1000u64 + HISTORY_GAP_SECS)
+    assert history_gap(1000u64, 1001u64 + HISTORY_GAP_SECS)
+}
+
+test "core sparkline keeps a missed tick as a hole" {
+    let core = CoreReading {
+        kind: .Performance, label: "P1".clone(), temp_c: Option<f32>.Some(50.0),
+        usage_pct: Option<f32>.None, freq_mhz: Option<u32>.None, keys: [],
+    }
+    let gap = core.clone()
+    gap.temp_c = Option<f32>.None
+    let h = core_history_push([], [core.clone()])
+    h = core_history_push(h, [gap])
+    h = core_history_push(h, [core])
+    let line = core_history_line(h, "P1".clone())
+    assert line.values.len() == 2u64
+    assert line.ages[0u64] == 2u64 && line.ages[1u64] == 0u64
+    assert core_history_x(0u64) == 1.0
+    assert core_history_x(CORE_HISTORY_LEN - 1u64) == 0.0
+    assert core_history_x(2u64) < core_history_x(1u64)
 }

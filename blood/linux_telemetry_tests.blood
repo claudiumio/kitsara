@@ -359,102 +359,138 @@ test "linux critical alerts toggle keeps mutable state" {
     }
 }
 
-test "linux trash EXDEV removes only copied entries" {
+fn shell_ok(script: str, arg: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, script)
+    std.sys.arg(mut cmd, "sh")
+    std.sys.arg(mut cmd, arg)
+    let out = std.sys.Process.run_status(cmd) catch { _ => return false }
+    out.status is std.sys.Exit.Code { code: 0u8 }
+}
+
+test "linux trash leaves items on another disk untouched" {
     provide { Platform, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if std.os.target() is .Linux && std.sys.Fs.exists("/dev/shm".clone())? {
+            let t = std.r#test.TempDir.new_in("/dev/shm".clone(), "kitsara-exdev".clone())?
+            let src = t.path().clone()
+            defer std.r#test.TempDir.close_quiet(move t)
+            let file = join_path(src.clone(), "f0".clone())
+            std.sys.write_text(file.clone(), "data".clone())?
+            if Platform.ks_trash_same_disk(std.bytes.of_str(src.clone())) != 1i32 {
+                let dest: [u8; 1024] = [0u8; 1024]
+                assert Platform.ks_trash_path_out(std.bytes.of_str(src.clone()), mut dest) == -1i32
+                assert std.sys.Fs.exists(file)?
+                assert shell_ok(r#"root="${XDG_DATA_HOME:-$HOME/.local/share}/Trash"; n=$(basename "$1"); [ ! -e "$root/info/$n.trashinfo" ] && [ ! -e "$root/files/$n" ]"#, src)
+            }
+        }
+    }
+}
+
+test "temporary folders count changes deep inside as recent use" {
+    provide { Platform, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let t = std.r#test.TempDir.new_in("/tmp".clone(), "kitsara-idle".clone())?
+        let src = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        assert shell_ok(r#"mkdir -p "$1/data" && echo x > "$1/data/state.db" && touch -t 203001010000 "$1/data/state.db""#, src.clone())
+        let newest = Platform.ks_newest_change(std.bytes.of_str(src.clone()))
+        let own = std.sys.Fs.stat(src.clone())?.modified.ns / 1000000000i64
+        assert newest > own
+        let used = newest.to_u64()
+        assert idle_days(src.clone(), used + 3600u64) == 0u64
+        assert idle_days(src.clone(), used + 3u64 * DAY_SECS) == 3u64
+        assert idle_days("/tmp/kitsara-missing-path".clone(), used + 3u64 * DAY_SECS) == 0u64
+    }
+}
+
+fn scan_temp_fixture(root: str, now: u64) -> StorageScan needs { std.sys.Fs, Platform } {
+    let prog: std.sync.Shared<std.sync.Mutex<ScanProgress>> = std.sync.Shared.new_mutex<ScanProgress>(empty_scan_progress())
+    let cancel = std.sync.Atomic.new<u64>(0u64)
+    let (scan, _) = scan_with_access(
+        "scan-temp".clone(), "${root}/home".clone(), "${root}/tmp".clone(), now, false, true, true, cancel, prog, AccessMemory {},
+    )
+    std.sync.Shared.release_mutex<ScanProgress>(move prog)
+    scan
+}
+
+const TEMP_FIXTURE: str = r#"mkdir -p "$1/home" "$1/tmp/idle/data" "$1/tmp/busy/data" && echo x > "$1/tmp/idle/data/a" && echo x > "$1/tmp/busy/data/state.db" && touch -t 203001010000 "$1/tmp/busy/data/state.db""#
+
+test "scan and cleanup keep temporary folders that are in use" {
+    provide { Platform, std.sys.SystemFs, std.sys.Env.Test, std.sys.SystemProcess } {
         if std.os.target() is .Linux {
-            let shm = "/dev/shm".clone()
-            if std.sys.Fs.exists(shm.clone())? {
-                let home = match std.sys.Env.var("HOME".clone()) {
-                    .Some(v) => v
-                    .None => "".clone()
+            let t = std.r#test.TempDir.new_in("/tmp".clone(), "kitsara-temp".clone())?
+            let root = t.path().clone()
+            defer std.r#test.TempDir.close_quiet(move t)
+            std.sys.Env.Test.set("HOME", "${root}/home".clone())
+            std.sys.Env.Test.set("XDG_DATA_HOME", "${root}/home/.local/share".clone())
+            assert shell_ok(TEMP_FIXTURE.clone(), root.clone())
+            let idle = "${root}/tmp/idle".clone()
+            let changed = Platform.ks_newest_change(std.bytes.of_str(idle.clone())).to_u64()
+            let scan = scan_temp_fixture(root.clone(), changed + 3u64 * DAY_SECS)
+            let ids: Vec<str> = []
+            for it in scan.items.view_of() {
+                if it.rule_id == "tmp.user" { ids.push(it.id.clone()) }
+            }
+            assert ids.len() == 1u64 && ids[0u64] == idle
+
+            // Used again between the scan and the cleanup.
+            let request = CleanupRequest { scan_id: "scan-temp".clone(), item_ids: [idle.clone()], safe_only: false }
+            let (out, _) = clean_system_request(scan, request, "${root}/home".clone(), "${root}/tmp".clone(), changed + 60u64)
+            assert out.moved == 0u64 && out.failed == 1u64
+            assert std.sys.Fs.exists("${idle}/data/a".clone())?
+            let left = false
+            for entry in audit_load().view_of() {
+                if entry.error == "Left in place: an app used it in the last day" { left = true }
+            }
+            assert left
+        }
+    }
+}
+
+test "scan lists items on another disk without offering them" {
+    provide { Platform, std.sys.SystemFs, std.sys.Env.Test, std.sys.SystemProcess } {
+        if std.os.target() is .Linux && std.sys.Fs.exists("/dev/shm".clone())? {
+            let t = std.r#test.TempDir.new_in("/dev/shm".clone(), "kitsara-disk".clone())?
+            let root = t.path().clone()
+            defer std.r#test.TempDir.close_quiet(move t)
+            if Platform.ks_trash_same_disk(std.bytes.of_str(root.clone())) != 1i32 {
+                let h = std.r#test.TempDir.new_in("/tmp".clone(), "kitsara-disk-home".clone())?
+                defer std.r#test.TempDir.close_quiet(move h)
+                let hroot = h.path().clone()
+                std.sys.Env.Test.set("HOME", hroot.clone())
+                std.sys.Env.Test.set("XDG_DATA_HOME", "${hroot}/.local/share".clone())
+                assert shell_ok(TEMP_FIXTURE.clone(), root.clone())
+                let changed = Platform.ks_newest_change(std.bytes.of_str("${root}/tmp/idle".clone())).to_u64()
+                let scan = scan_temp_fixture(root.clone(), changed + 3u64 * DAY_SECS)
+                let seen = false
+                for it in scan.items.view_of() {
+                    if it.rule_id != "tmp.user" { continue }
+                    seen = true
+                    assert !it.selectable && it.reason == OTHER_DISK_REASON
                 }
-                let xdg = match std.sys.Env.var("XDG_DATA_HOME".clone()) {
-                    .Some(v) => v
-                    .None => "".clone()
+                assert seen && scan.safe_bytes == 0u64
+
+                let idle = "${root}/tmp/idle".clone()
+                let request = CleanupRequest { scan_id: "scan-temp".clone(), item_ids: [idle.clone()], safe_only: false }
+                let (out, _) = clean_system_request(scan.clone(), request, "${root}/home".clone(), "${root}/tmp".clone(), changed + 3u64 * DAY_SECS)
+                assert out.moved == 0u64 && out.failed == 1u64
+                assert std.sys.Fs.exists("${idle}/data/a".clone())?
+                let left = 0u64
+                for entry in audit_load().view_of() {
+                    if entry.error == "Left in place: this item is not eligible for cleanup" { left += 1u64 }
                 }
-                let trash_base = if xdg.starts_with("/") { xdg.clone() } else { join_path(home.clone(), ".local/share".clone()) }
-                let trash_root = join_path(trash_base.clone(), "Trash".clone())
-                let base_dir = if xdg.starts_with("/") && std.sys.Fs.exists(xdg.clone())? { xdg.clone() } else { home.clone() }
-                let separate = if base_dir != "" && std.sys.Fs.exists(base_dir.clone())? {
-                    let a = std.sys.Fs.stat(shm.clone())?
-                    let b = std.sys.Fs.stat(base_dir.clone())?
-                    a.dev != b.dev && b.dev != 0u64
-                } else {
-                    false
+                assert left == 1u64
+
+                // Automatic cleanup skips items that were never selectable instead of logging them as left in place.
+                let auto = CleanupRequest { scan_id: "scan-temp".clone(), item_ids: [], safe_only: true }
+                let (auto_out, _) = clean_system_request(scan, auto, "${root}/home".clone(), "${root}/tmp".clone(), changed + 3u64 * DAY_SECS)
+                assert auto_out.moved == 0u64 && auto_out.failed == 0u64
+                assert std.sys.Fs.exists("${idle}/data/a".clone())?
+                let left_after = 0u64
+                for entry in audit_load().view_of() {
+                    if entry.error == "Left in place: this item is not eligible for cleanup" { left_after += 1u64 }
                 }
-                if separate {
-                    let t = std.r#test.TempDir.new_in(shm.clone(), "kitsara-exdev".clone())?
-                    let src = t.path().clone()
-                    defer std.r#test.TempDir.close_quiet(move t)
-                    let h = std.r#test.TempDir.new_in("/tmp".clone(), "kitsara-helper".clone())?
-                    let helper_dir = h.path().clone()
-                    defer std.r#test.TempDir.close_quiet(move h)
-                    let d0 = join_path(src.clone(), "d0".clone())
-                    let d1 = join_path(src.clone(), "d1".clone())
-                    std.sys.Fs.make_dir_all(d0.clone())?
-                    std.sys.Fs.make_dir_all(d1.clone())?
-                    let mk = std.sys.command("/bin/sh")
-                    std.sys.arg(mut mk, "-c")
-                    std.sys.arg(mut mk, r#"set -e; i=0; while [ $i -lt 10000 ]; do : > "$1/d0/f$i"; : > "$1/d1/f$i"; i=$((i+1)); done"#)
-                    std.sys.arg(mut mk, "sh")
-                    std.sys.arg(mut mk, src.clone())
-                    let mk_out = std.sys.Process.run_status(mk)?
-                    assert mk_out.status is std.sys.Exit.Code { code: 0u8 }
-                    let script_path = join_path(helper_dir.clone(), "helper.sh".clone())
-                    let script = r#"#!/bin/sh
-set -e
-src="$1"
-first0=$(ls -U "$src/d0" | head -n 1)
-last0=$(ls -U "$src/d0" | tail -n 1)
-first1=$(ls -U "$src/d1" | head -n 1)
-last1=$(ls -U "$src/d1" | tail -n 1)
-: > "$src/helper.ready"
-while [ -e "$src/d0/$first0" ] && [ -e "$src/d0/$last0" ] && [ -e "$src/d1/$first1" ] && [ -e "$src/d1/$last1" ]; do :; done
-if [ ! -e "$src/d0/$first0" ] || [ ! -e "$src/d0/$last0" ]; then
-  : > "$src/d1/new.txt"
-else
-  : > "$src/d0/new.txt"
-fi
-: > "$src/helper.done"
-"#
-                    std.sys.write_text(script_path.clone(), script.clone())?
-                    let launch = std.sys.command("/bin/sh")
-                    std.sys.arg(mut launch, "-c")
-                    std.sys.arg(mut launch, "nohup /bin/sh ${script_path} ${src} >/dev/null 2>&1 &".clone())
-                    let _ = std.sys.Process.run_status(launch)?
-                    let ready = join_path(src.clone(), "helper.ready".clone())
-                    let done = join_path(src.clone(), "helper.done".clone())
-                    let wait_cmd = std.sys.command("/bin/sh")
-                    std.sys.arg(mut wait_cmd, "-c")
-                    std.sys.arg(mut wait_cmd, r#"i=0; while [ ! -e "$1" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i+1)); done; [ -e "$1" ]"#)
-                    std.sys.arg(mut wait_cmd, "sh")
-                    std.sys.arg(mut wait_cmd, ready.clone())
-                    let ready_out = std.sys.Process.run_status(wait_cmd)?
-                    assert ready_out.status is std.sys.Exit.Code { code: 0u8 }
-                    let dest: [u8; 1024] = [0u8; 1024]
-                    let _ = Platform.ks_trash_path_out(std.bytes.of_str(src.clone()), mut dest)
-                    let wait_done = std.sys.command("/bin/sh")
-                    std.sys.arg(mut wait_done, "-c")
-                    std.sys.arg(mut wait_done, r#"i=0; while [ ! -e "$1" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i+1)); done; [ -e "$1" ]"#)
-                    std.sys.arg(mut wait_done, "sh")
-                    std.sys.arg(mut wait_done, done.clone())
-                    let done_out = std.sys.Process.run_status(wait_done)?
-                    assert done_out.status is std.sys.Exit.Code { code: 0u8 }
-                    let new0 = std.sys.Fs.exists(join_path(d0.clone(), "new.txt".clone()))?
-                    let new1 = std.sys.Fs.exists(join_path(d1.clone(), "new.txt".clone()))?
-                    assert new0 || new1
-                    assert !std.sys.Fs.exists(join_path(d0.clone(), "f0".clone()))?
-                    assert !std.sys.Fs.exists(join_path(d1.clone(), "f0".clone()))?
-                    let leaf = ""
-                    for part in src.clone().split("/".clone()).view_of() {
-                        if part != "" { leaf = part.clone() }
-                    }
-                    let trash_copy = join_path(trash_root.clone(), join_path("files".clone(), leaf.clone()))
-                    let info = join_path(trash_root.clone(), join_path("info".clone(), "${leaf}.trashinfo".clone()))
-                    assert std.sys.Fs.exists(join_path(join_path(trash_copy.clone(), "d0".clone()), "f0".clone()))?
-                    if std.sys.Fs.exists(trash_copy.clone())? { std.sys.Fs.remove_tree(trash_copy)? }
-                    if std.sys.Fs.exists(info.clone())? { std.sys.Fs.remove(info)? }
-                }
+                assert left_after == 1u64
             }
         }
     }

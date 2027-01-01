@@ -15,8 +15,9 @@ Blood 0.0.20. Termos do domínio em [`../GLOSSARY.md`](../GLOSSARY.md).
   `powercap`/`RAPL`, `/proc` e `/sys` para temperaturas, ventoinhas, potência de CPU/GPU,
   bateria, memória, pressão térmica, uso/frequência de CPU e GPU. A pressão térmica usa a pior
   zona legível; núcleos lógicos são agrupados por pacote/core físico (SMT não adjacente); a GPU
-  usa percentual 0..100. O fallback EXDEV da Lixeira preserva a cópia e o `.trashinfo` se não
-  conseguir remover a origem.
+  usa percentual 0..100. A Lixeira só move por `rename` atómico: um item noutro disco fica
+  onde está e aparece na lista sem poder ser selecionado. Pastas temporárias só são oferecidas
+  se nada dentro delas mudou no último dia.
 - **Sensores e núcleos**: catálogo com os 1633 rótulos de sensores e descrição por plataforma, mapa
   de núcleos M1–M6 (Base/Pro/Max/Ultra) com tabelas SMC e fallback heurístico, temperaturas por
   núcleo, classificação térmica com histerese e pressão.

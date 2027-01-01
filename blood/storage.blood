@@ -496,6 +496,8 @@ struct ScanWork {
     enforce_owner: bool,
 }
 
+const OTHER_DISK_REASON: str = "On a different disk from the Trash. Listed for information only; Kitsara does not remove it."
+
 fn vec_has(values: Vec<str>, needle: str) -> bool {
     for value in values.view_of() {
         if value == needle { return true }
@@ -593,6 +595,14 @@ fn work_folder_allowed(mut work: ScanWork, path: str) -> bool needs { Platform }
     }
 }
 
+/// Whole days since anything inside `path` last changed. An app can keep writing deep in a
+/// temporary folder without touching the folder itself, so 0 also covers what cannot be read.
+fn idle_days(path: str, now: u64) -> u64 needs { Platform } {
+    let newest = Platform.ks_newest_change(std.bytes.of_str(path))
+    if newest <= 0i64 { return 0u64 }
+    now.saturating_sub(newest.to_u64()) / DAY_SECS
+}
+
 fn push_item(
     prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
     cancel: std.sync.Atomic<u64>,
@@ -625,7 +635,9 @@ fn push_item(
     work.scanned_items = work.scanned_items.saturating_add(1u64)
     work.scanned_bytes = work.scanned_bytes.saturating_add(size)
     let mtime_secs: u64 = if st.modified.ns > 0i64 { (st.modified.ns / 1000000000i64).to_u64() } else { 0u64 }
-    let age_days: u64 = if mtime_secs == 0u64 { 0u64 } else { work.now.saturating_sub(mtime_secs) / DAY_SECS }
+    let age_days: u64 = if kind is .Temp && work.native_probe {
+        idle_days(path.clone(), work.now)
+    } else if mtime_secs == 0u64 { 0u64 } else { work.now.saturating_sub(mtime_secs) / DAY_SECS }
     let dangerous = is_protected(path.clone(), work.home.clone(), work.tmpdir.clone())
     let info = match if dangerous {
         classify_kind(.ProtectedArea, 0u64)
@@ -641,7 +653,9 @@ fn push_item(
     let name = name_for(path.clone(), kind, display.clone())
     let owner = owner_for(path.clone(), kind)
     let node_kind = node_kind_name(st.kind)
-    let selectable = !(risk is .Protected) && !is_large && !(kind is .PackageCache)
+    let eligible = !(risk is .Protected) && !is_large && !(kind is .PackageCache)
+    let other_disk = eligible && work.native_probe && Platform.ks_trash_same_disk(std.bytes.of_str(path.clone())) != 1i32
+    let selectable = eligible && !other_disk
     work.seen.push(path.clone())
     if selectable {
         match risk {
@@ -662,7 +676,7 @@ fn push_item(
         category: info.category,
         risk,
         owner,
-        reason: info.reason,
+        reason: if other_disk { OTHER_DISK_REASON.clone() } else { info.reason },
         ai_explanation: Option<str>.None,
         ai_confidence: Option<f32>.None,
         reveal_in_finder: true,
@@ -1713,7 +1727,7 @@ pub fn clean_system_request_with_cancel(
     let use_ids = request.item_ids.len() > 0u64
     for it in scan.items.view_of() {
         if it.large || (it.risk is .Protected) { continue }
-        if request.safe_only && !(it.risk is .Safe) { continue }
+        if request.safe_only && (!(it.risk is .Safe) || !it.selectable) { continue }
         if !request.safe_only && it.risk is .Protected { continue }
         if use_ids && !vec_has(request.item_ids.clone(), it.id.clone()) { continue }
         candidates.push(it.clone())
@@ -1779,6 +1793,18 @@ pub fn clean_system_request_with_cancel(
         }
         if lstat_opt(it.path.clone()) is .None {
             let message = "Left in place: the item no longer exists".clone()
+            let entry = audit_record(
+                scan.scan_id.clone(), it.path.clone(), "".clone(), it.size_bytes,
+                now, seq, "skipped".clone(), message.clone(),
+                it.rule_id.clone(), it.category.clone(), it.reason.clone(),
+            )
+            if !audit_append([entry]) { audit_failed = true }
+            failed += 1u64
+            left += 1u64
+            continue
+        }
+        if it.rule_id == "tmp.user" && idle_days(it.path.clone(), now) == 0u64 {
+            let message = "Left in place: an app used it in the last day".clone()
             let entry = audit_record(
                 scan.scan_id.clone(), it.path.clone(), "".clone(), it.size_bytes,
                 now, seq, "skipped".clone(), message.clone(),

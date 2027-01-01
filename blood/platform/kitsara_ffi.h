@@ -114,6 +114,10 @@ uint64_t ks_disk_free(void);
 int32_t ks_trash_path(const uint8_t *path, uint64_t len);
 /* Same, writing the resulting Trash path into `out`. Returns bytes written or -1. */
 int32_t ks_trash_path_out(const uint8_t *path, uint64_t len, uint8_t *out, uint64_t cap);
+/* 1 when the item can be moved to the Trash without copying it to another disk. */
+int32_t ks_trash_same_disk(const uint8_t *path, uint64_t len);
+/* Latest change anywhere under a path, in Unix seconds, or -1 when it cannot be read in full. */
+int64_t ks_newest_change(const uint8_t *path, uint64_t len);
 int32_t ks_reveal_path(const uint8_t *path, uint64_t len);
 
 /* Posts a user notification. Best effort: returns 0 when handed to the system. */

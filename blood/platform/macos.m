@@ -28,6 +28,7 @@
 #include <sys/sysctl.h>
 
 #include "kitsara_ffi.h"
+#include "posix_tree.h"
 #include "tray_icons.h"
 
 /* AppleSMC protocol, matching the layout the firmware expects. */
@@ -1206,6 +1207,15 @@ int32_t ks_dir_readable(const uint8_t *path, uint64_t len) {
     }
     return (errno == EACCES || errno == EPERM) ? 0 : -1;
 }
+
+/* NSFileManager picks the Trash of the item's own volume. */
+int32_t ks_trash_same_disk(const uint8_t *path, uint64_t len) {
+    (void)path;
+    (void)len;
+    return 1;
+}
+
+int64_t ks_newest_change(const uint8_t *path, uint64_t len) { return ks_tree_newest(path, len); }
 
 int32_t ks_temp_owned(const uint8_t *path, uint64_t len) {
     (void)path;
