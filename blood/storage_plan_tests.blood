@@ -758,7 +758,8 @@ test "ai_enrich stays off when disabled and leaves items untouched" {
             large_bytes: 0u64,
             warnings: [],
         }
-        let status = ai_enrich(mut mut_scan, false, 100u64)
+        let cancel = std.sync.Atomic.new<u64>(0u64)
+        let status = ai_enrich(mut mut_scan, false, 100u64, cancel)
         assert !status.available
         assert status.label == "Rules only"
         assert status.detail is .Some("AI explanations are off.")
@@ -1041,5 +1042,90 @@ test "worker late cancel does not poison the next scan" {
         std.sync.Channel.release<StorageCmd>(move cmd_ch)
         std.sync.Channel.release<StorageEvent>(move ev_ch)
         std.sync.Shared.release_mutex<ScanProgress>(move prog)
+    }
+}
+
+test "worker scan honors cancellation requested during AI explanations" {
+    let base = if std.os.target() is .MacOs { "/Users/Shared".clone() } else { "/tmp".clone() }
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.new_in(base, "kitsara-ai-cancel")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = t.path()
+        let tmpdir = "${home}/tmp".clone()
+        let patch = std.sys.EnvPatch.new()
+            .set("HOME", home.clone())?
+            .set("XDG_DATA_HOME", "${home}/.local/share".clone())?
+            .set("TMPDIR", tmpdir.clone())?
+        provide { Platform, std.sys.Env = std.sys.Env.Overlay(patch), std.sys.Clock.Test, std.sys.SystemProcess, std.tasks.PoolTasks } {
+            std.sys.Fs.make_dir_all(tmpdir.clone())?
+            std.sys.Fs.make_dir_all("${home}/Downloads".clone())?
+            std.sys.Fs.write("${home}/Downloads/App.dmg".clone(), b"1234567")?
+            let marker = "${home}/helper-started".clone()
+            let exe = match std.os.argv0_bytes() {
+                .Some(b) => std.bytes.Bytes.to_str(b) catch { std.Malformed { .. } => "".clone() }
+                .None => "".clone()
+            }
+            let dir = std.path.parent(exe.clone()) catch { std.NotFound { .. } => "".clone() }
+            let helper = std.path.join(dir.clone(), "kitsara-ai".clone())
+            let script = "#!/bin/sh\ncat >/dev/null\ntouch '${marker}'\nsleep 0.5\nprintf '%s' '{\"available\":true,\"label\":\"Local model\",\"items\":[]}'\n"
+            std.sys.Fs.write(helper.clone(), std.bytes.of_str(script))?
+            let cmd = std.sys.command("chmod")
+            std.sys.arg(mut cmd, "755")
+            std.sys.arg(mut cmd, helper.clone())
+            let ran = try { std.sys.Process.run(cmd)?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+            assert ran
+            assert match helper_path() { .Some(_) => true, .None => false }
+            let prog: std.sync.Shared<std.sync.Mutex<ScanProgress>> = std.sync.Shared.new_mutex<ScanProgress>(empty_scan_progress())
+            let cancel = std.sync.Atomic.new<u64>(0u64)
+            scope {
+                let watcher = fork {
+                    let waited = 0u64
+                    let seen = false
+                    while !seen && waited < 5000u64 {
+                        if std.sys.Fs.exists(marker.clone()) catch { std.sys.IoError { .. } => false } { seen = true } else {
+                            std.tasks.sleep(std.time.millis(10)) catch { std.tasks.Cancelled { .. } => {} }
+                            waited += 10u64
+                        }
+                    }
+                    cancel.store(1u64, std.sync.Ordering.Relaxed)
+                }
+                let scan = worker_scan(prog, cancel, true)
+                watcher.join_ok()
+                assert is_cancelled_scan(scan.clone())
+                assert scan.items.is_empty() && scan.review_items.is_empty()
+                assert scan.warnings.contains("Scan cancelled.".clone())
+            }
+            assert cancel.load(std.sync.Ordering.Relaxed) == 0u64
+            std.sync.Shared.release_mutex<ScanProgress>(move prog)
+        }
+    }
+}
+
+test "AI helper failure falls back to rules instead of unreadable answer" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let t = std.r#test.TempDir.with_prefix("kitsara-ai-fail")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let helper = t.join("kitsara-ai".clone())?
+        std.sys.Fs.write(helper.clone(), std.bytes.of_str("#!/bin/sh\ncat >/dev/null\nexit 1\n"))?
+        let cmd = std.sys.command("chmod")
+        std.sys.arg(mut cmd, "755")
+        std.sys.arg(mut cmd, helper.clone())
+        let ran = try { std.sys.Process.run(cmd)?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+        assert ran
+        match run_helper(helper.clone(), "{}".clone()) {
+            .Ok { .. } => assert false
+            .Err { error } => assert error == "On-device AI helper failed."
+        }
+        let noisy = t.join("noisy-ai".clone())?
+        std.sys.Fs.write(noisy.clone(), std.bytes.of_str("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"available\":true,\"items\":[]}'\nexit 2\n"))?
+        let cmd2 = std.sys.command("chmod")
+        std.sys.arg(mut cmd2, "755")
+        std.sys.arg(mut cmd2, noisy.clone())
+        let ran2 = try { std.sys.Process.run(cmd2)?; true } catch { std.sys.IoError { .. } => false, std.sys.Nonzero { .. } => false }
+        assert ran2
+        match run_helper(noisy, "{}".clone()) {
+            .Ok { .. } => assert false
+            .Err { error } => assert error == "On-device AI helper failed."
+        }
     }
 }

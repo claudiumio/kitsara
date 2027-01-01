@@ -92,19 +92,22 @@ fn worker_scan(
     let access = access_load()
     let (scan, next_access) = scan_with_access(scan_id, home, tmpdir, now, true, true, true, cancel, prog, access)
     let _ = access_save(next_access)
-    if !is_cancelled_scan(scan.clone()) {
+    if !is_cancelled_scan(scan.clone()) && !work_cancelled(cancel) {
         if std.os.target() is .MacOs {
             worker_publish_scan_phase(prog, scan.clone(), "APFS snapshots".clone(), Option<str>.None)
             scan.snapshots = list_snapshots()
         }
         if ai_enabled {
             worker_publish_scan_phase(prog, scan.clone(), "Explanations".clone(), Option<str>.Some("Explaining items with on-device AI".clone()))
-            let status = ai_enrich(mut scan, true, now)
+            let status = ai_enrich(mut scan, true, now, cancel)
             scan.ai = status
         }
     }
     if !ai_enabled {
-        scan.ai = rules_only_ai(Option<str>.Some("AI explanations are off.".clone()))
+        scan.ai = ai_off_status()
+    }
+    if work_cancelled(cancel) {
+        scan = cancel_scan(scan)
     }
     cancel.store(0u64, std.sync.Ordering.Relaxed)
     scan
