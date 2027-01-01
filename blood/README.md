@@ -148,7 +148,7 @@ O identificador é `br.com.claudio.kitsara`.
 
 ## O que ainda falta
 
-- **macOS**: `blood check`, `blood test` (89/89) e `blood build` passaram também no macOS arm64;
+- **macOS**: `blood check`, `blood test` (89/89 naquela rodada) e `blood build` passaram também no macOS arm64;
   o binário subiu e permaneceu ativo num smoke com home isolado. A captura visual desta rodada
   foi feita no Linux/Xvfb, não numa janela macOS.
 - **Linux**: a bandeja foi testada com o painel simulado e com o do XFCE em X11; KDE, GNOME,
