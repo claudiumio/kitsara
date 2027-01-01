@@ -359,7 +359,7 @@ fn draw_sidebar(mut v: ui.View<Msg>, s: AppState, accent: ui.Color, status_ink: 
                 pad: ui.Insets { left: 20.0, top: 28.0, right: 20.0, bottom: 0.0, specified: true },
             }) { mut v =>
                 v.text_box("side-now-label", "Now", .Fixed { pt: 120.0 }, .Hug, now_style)
-                let temp_w = match s.snap.general_c { .Some(_) => temp_display_width(s.snap.general_c, 38.0), .None => 26.0 }
+                let temp_w = match s.snap.general_c { .Some(_) => temp_display_width(s.snap.general_c, 38.0), .None => 48.0 }
                 let temp_txt = match s.snap.general_c { .Some(v) => fmt_number(v, 1u64), .None => "—".clone() }
                 v.row("side-temp-row", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Baseline }) { mut v =>
                     v.text_box("side-temp", temp_txt, .Fixed { pt: temp_w }, .Hug, temp_style)
