@@ -63,3 +63,14 @@ test "overview power falls back to measured cpu and gpu watts" {
     assert power_chip_total(none.clone()) is .None
     assert power_system_total(none) is .None
 }
+
+test "power panel stays empty when the platform publishes no power or clocks" {
+    let none = test_power_reading(Option<f32>.None, Option<f32>.None, Option<f32>.None, Option<f32>.None)
+    assert !power_has_readings(none.clone())
+    assert !clocks_have_readings(none.clone())
+    let measured = test_power_reading(Option<f32>.Some(8.0), Option<f32>.None, Option<f32>.None, Option<f32>.None)
+    assert power_has_readings(measured)
+    let clocked = test_power_reading(Option<f32>.None, Option<f32>.None, Option<f32>.None, Option<f32>.None)
+    clocked.cpu_freq_mhz = 2400u32
+    assert clocks_have_readings(clocked)
+}
