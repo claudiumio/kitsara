@@ -22,6 +22,11 @@ pub struct FanReading {
     pub max_rpm: Option<u64>,
 }
 
+@derive(Copy) pub enum MemPressureReading {
+    MemoryStatus { pct: Option<f32> },
+    PsiSomeAvg10 { pct: Option<f32> },
+}
+
 pub struct PowerReading {
     pub cpu_w: Option<f32>,
     pub gpu_w: Option<f32>,
@@ -42,7 +47,7 @@ pub struct PowerReading {
     pub mem_used: u64,
     pub mem_total: u64,
     pub swap_used: u64,
-    pub mem_pressure_pct: Option<f32>,
+    pub mem_pressure: MemPressureReading,
     pub battery_percent: Option<u64>,
     pub battery_charging: bool,
     pub battery_plugged: Option<bool>,
@@ -442,7 +447,7 @@ pub fn sampler_open() -> Option<Sampler> needs { Platform } {
     let brand = read_sys_info(0)
     if brand == "" { brand = "Mac".clone() }
     let model = read_sys_info(1)
-    let memory_gb = Platform.ks_sys_u64(0) / 1073741824u64
+    let memory_gb = memory_gb_round(Platform.ks_sys_u64(0))
     let tiers = perflevel_tiers()
     let is_vm = Platform.ks_is_vm() != 0i32
     let session = match smc_open() {
@@ -647,7 +652,9 @@ pub fn Sampler.collect(move s: Sampler) -> (Snapshot, Sampler) needs { Platform,
     }
     let gpu_freq_mhz: u32 = if power_ok { Platform.ks_power_freq_mhz(1) } else { 0u32 }
     let pressure_raw = Platform.ks_mem_pressure_pct()
-    let mem_pressure_pct: Option<f32> = if pressure_raw >= 0i32 { Option<f32>.Some(pressure_raw.to_f32()) } else { Option<f32>.None }
+    let mem_pressure = MemPressureReading.MemoryStatus {
+        pct: if pressure_raw >= 0i32 { Option<f32>.Some(pressure_raw.to_f32()) } else { Option<f32>.None },
+    }
 
     let cpu_w: Option<f32> = if power_ok { power_w_option(0) } else { Option<f32>.None }
     let gpu_w: Option<f32> = if power_ok { power_w_option(1) } else { Option<f32>.None }
@@ -680,7 +687,7 @@ pub fn Sampler.collect(move s: Sampler) -> (Snapshot, Sampler) needs { Platform,
         mem_used,
         mem_total,
         swap_used,
-        mem_pressure_pct,
+        mem_pressure,
         battery_percent,
         battery_charging: Platform.ks_battery(1) != 0i32,
         battery_plugged,
@@ -786,4 +793,8 @@ pub fn ActiveSampler.close(move a: ActiveSampler) needs { Platform } {
         }
         .Linux(_) => {}
     }
+}
+
+pub fn memory_gb_round(bytes: u64) -> u64 {
+    (bytes + 536870912u64) / 1073741824u64
 }

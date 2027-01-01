@@ -34,7 +34,7 @@ fn ui_test_snapshot() -> Snapshot {
             mem_used: 0u64,
             mem_total: 1u64,
             swap_used: 0u64,
-            mem_pressure_pct: Option<f32>.None,
+            mem_pressure: MemPressureReading.MemoryStatus { pct: Option<f32>.None },
             battery_percent: Option<u64>.None,
             battery_charging: false,
             battery_plugged: Option<bool>.None,

@@ -7,9 +7,9 @@ Versão **0.1.0**. O app é escrito na linguagem **Blood**. Código, plataformas
 ## O que faz
 
 - Mostra a temperatura na barra de menus, colorida pelo estado (normal, atenção, quente, crítico), com ícone da raposa e animação conforme a temperatura.
-- Visão geral com temperatura geral, CPU, GPU, pressão de memória, ventoinhas e bateria.
+- Visão geral com temperatura geral, CPU, GPU, memória e consumo; painel de energia com clocks, ventoinhas, bateria e pressão de memória.
 - Histórico de 3 minutos e temperatura por núcleo (eficiência, performance e Super Cores no macOS).
-- Processos ordenados por CPU, memória ou energia; sensores com busca e filtro por grupo.
+- Processos ordenados por CPU, memória ou nome; sensores com busca e filtro por grupo.
 - Consumo por domínio de energia e frequências dos clusters.
 - Aviso nativo quando a temperatura fica crítica, com silêncio de 5 minutos entre avisos.
 - Storage com limpeza para a Lixeira, auditoria em `cleanup-log.jsonl` (500 últimas entradas) e limpeza automática semanal opcional.
@@ -58,7 +58,7 @@ O CI em `.github/workflows/blood.yml` também gera, instala e testa esse pacote.
 
 ## Estrutura
 
-- `blood/`: app em Blood — código (`.blood`), shims nativos (`platform/macos.m`, `platform/linux.c`, `platform/linux_tray.c`), wrapper de Clang e 96 testes.
+- `blood/`: app em Blood — código (`.blood`), shims nativos (`platform/macos.m`, `platform/linux.c`, `platform/linux_tray.c`), wrapper de Clang e 99 testes.
 - [`blood/README.md`](blood/README.md): módulos, plataformas, dados de configuração e o que ainda falta.
 - [`GLOSSARY.md`](GLOSSARY.md): termos do domínio usados no código e na documentação.
 - [`docs/adr/`](docs/adr/): decisões de arquitetura (app em Blood no repo público, site no privado; sem licença, contribuição voluntária).
@@ -66,6 +66,7 @@ O CI em `.github/workflows/blood.yml` também gera, instala e testa esse pacote.
 ## Limites
 
 - Cada chip expõe sensores diferentes; quando um sensor não existe, o app mostra vazio em vez de inventar número.
+- A lista de processos mostra o top 40 por CPU e o top 15 por memória, não o conjunto completo do sistema.
 - O app só observa. Não altera frequência, voltagem nem ventoinha.
 - Blood é pré-alpha: biblioteca de criptografia/TLS e runtime não são auditados. `blood/package.lock` está fixado na 0.0.20.
 - No Linux ainda falta um pacote para arm64; no macOS falta o bundle assinado/notarizado. Detalhes em [`blood/README.md`](blood/README.md).

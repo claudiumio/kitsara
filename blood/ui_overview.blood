@@ -444,8 +444,9 @@ fn draw_block_col(mut v: ui.View<Msg>, s: AppState, block: BlockLayout, half: bo
         let mem_detail = if p.mem_total > 0u64 { "${fmt_percent(mem_pct)} of ${fmt_bytes(p.mem_total)}".clone() } else { "Unavailable".clone() }
         let power_total = power_system_total(p.clone())
         let chip_total = power_chip_total(p.clone())
+        let has_power = power_has_readings(p.clone())
         let bat = match p.battery_percent { .Some(pct) => " · Battery ${pct}%", .None => "" }
-        let pow_detail = if has_metrics { "Chip ${fmt_opt_watts(chip_total)}${bat}".clone() } else { "Unavailable".clone() }
+        let pow_detail = if has_power { "Chip ${fmt_opt_watts(chip_total)}${bat}".clone() } else { "Unavailable".clone() }
         let cpu_color = if s.snap.cpu_c is .Some(_) { status_ink } else { t.text }
         let gpu_color = if s.snap.gpu_c is .Some(_) { status_ink } else { t.text }
         let hr = v.style(ui.Style { bg: .Some(line_color(0.09)) })
@@ -459,7 +460,7 @@ fn draw_block_col(mut v: ui.View<Msg>, s: AppState, block: BlockLayout, half: bo
                 v.rect("m-div2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 98.0 }, style: vd })
                 metric_cell(mut v, "m-mem", "Memory", if p.mem_total > 0u64 { fmt_bytes(p.mem_used) } else { "—".clone() }, mem_detail, t.text, val_pt, 20.0, 20.0, t)
                 v.rect("m-div3", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 98.0 }, style: vd })
-                metric_cell(mut v, "m-pow", "Power", if has_metrics { fmt_opt_watts(power_total) } else { "—".clone() }, pow_detail, t.text, val_pt, 20.0, 0.0, t)
+                metric_cell(mut v, "m-pow", "Power", if has_power { fmt_opt_watts(power_total) } else { "—".clone() }, pow_detail, t.text, val_pt, 20.0, 0.0, t)
             }
             v.rect("metrics-bottom", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: hr })
         }
@@ -543,7 +544,7 @@ pub fn draw_cores(mut v: ui.View<Msg>, s: AppState) {
                 v.spacer("gap-gap-${gap.kind.code()}", .Hug, .Fixed { pt: 14.0 })
                 v.row("core-gap-${gap.kind.code()}", ui.Box { style: warn_row, w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
                     v.rect("gap-dot-${gap.kind.code()}", ui.Box { style: warn_dot, w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
-                    v.text_box("gap-text-${gap.kind.code()}", "This chip has ${gap.cores} ${noun} with no dedicated sensor (${gap.mapped} of ${gap.cores} mapped). Readings for these cores are estimates.", .Fill, .Hug, warn_txt)
+                    v.text_box("gap-text-${gap.kind.code()}", "This chip has ${gap.cores} ${noun} with no dedicated sensor (${gap.mapped} of ${gap.cores} mapped). Those cores show no temperature reading.", .Fill, .Hug, warn_txt)
                 }
             }
             v.spacer("empty-top", .Hug, .Fixed { pt: 20.0 })
@@ -570,7 +571,7 @@ pub fn draw_cores(mut v: ui.View<Msg>, s: AppState) {
             v.spacer("gap-gap-${gap.kind.code()}", .Hug, .Fixed { pt: 14.0 })
             v.row("core-gap-${gap.kind.code()}", ui.Box { style: warn_row, w: .Fill, h: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
                 v.rect("gap-dot-${gap.kind.code()}", ui.Box { style: warn_dot, w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
-                v.text_box("gap-text-${gap.kind.code()}", "This chip has ${gap.cores} ${noun} with no dedicated sensor (${gap.mapped} of ${gap.cores} mapped). Readings for these cores are estimates.", .Fill, .Hug, warn_txt)
+                v.text_box("gap-text-${gap.kind.code()}", "This chip has ${gap.cores} ${noun} with no dedicated sensor (${gap.mapped} of ${gap.cores} mapped). Those cores show no temperature reading.", .Fill, .Hug, warn_txt)
             }
         }
         v.spacer("grid-top", .Hug, .Fixed { pt: 20.0 })
@@ -811,7 +812,7 @@ pub fn draw_processes(mut v: ui.View<Msg>, s: AppState) {
         }
         v.spacer("proc-foot-gap", .Hug, .Fixed { pt: 16.0 })
         let foot = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(muted_color()) })
-        settings_paragraph(mut v, "proc-foot", "CPU values can go above 100% when a process uses more than one core. GPU use per app is not reported.", 620.0, 108u64, foot)
+        settings_paragraph(mut v, "proc-foot", "CPU values are each process's share of the system's total CPU, from 0 to 100%. The list keeps the top 40 processes by CPU and the top 15 by memory. GPU use per app is not reported.", 620.0, 108u64, foot)
     }
 }
 
@@ -1077,6 +1078,14 @@ fn power_system_total(p: PowerReading) -> Option<f32> {
     }
 }
 
+fn power_has_readings(p: PowerReading) -> bool {
+    p.cpu_w is .Some(_) || p.gpu_w is .Some(_) || p.ane_w is .Some(_) || p.ram_w is .Some(_) || p.chip_w is .Some(_) || p.sys_w is .Some(_)
+}
+
+fn clocks_have_readings(p: PowerReading) -> bool {
+    p.perf_freq_mhz is .Some(_) || p.eff_freq_mhz is .Some(_) || p.super_freq_mhz is .Some(_) || p.gpu_freq_mhz > 0u32 || p.cpu_freq_mhz > 0u32
+}
+
 fn power_note(p: PowerReading) -> str {
     let measured: u64 = 0u64
     if p.cpu_w is .Some(_) { measured += 1u64 }
@@ -1176,6 +1185,44 @@ fn power_info_row<Msg>(mut v: ui.View<Msg>, t: ui.Theme, key: str, label: str, v
     }
 }
 
+@derive(Copy, Eq) pub enum MemPressureTone { Faint, Neutral, Normal, Attention, Critical }
+
+fn mem_pressure_label(reading: MemPressureReading) -> str {
+    match reading {
+        .PsiSomeAvg10 { .. } => "Memory stall (PSI)",
+        .MemoryStatus { .. } => "Memory pressure",
+    }
+}
+
+fn mem_pressure_text(reading: MemPressureReading) -> str {
+    match reading {
+        .MemoryStatus { pct } => match pct {
+            .Some(pct) => {
+                let label = if pct <= 35.0 { "Low" } else if pct <= 70.0 { "Moderate" } else { "High" }
+                "${label} · ${fmt_percent(pct)}"
+            }
+            .None => "Unavailable".clone()
+        }
+        .PsiSomeAvg10 { pct } => match pct {
+            .Some(pct) => "${fmt_percent(pct)} · 10s avg"
+            .None => "Unavailable".clone()
+        }
+    }
+}
+
+fn mem_pressure_tone(reading: MemPressureReading) -> MemPressureTone {
+    match reading {
+        .MemoryStatus { pct } => match pct {
+            .Some(pct) => if pct > 70.0 { .Critical } else if pct > 35.0 { .Attention } else { .Normal }
+            .None => .Faint
+        }
+        .PsiSomeAvg10 { pct } => match pct {
+            .Some(_) => .Neutral
+            .None => .Faint
+        }
+    }
+}
+
 pub fn draw_power(mut v: ui.View<Msg>, s: AppState) {
     let t = kitsara_theme(s.settings.appearance.clone())
     let appearance = s.settings.appearance.clone()
@@ -1192,9 +1239,9 @@ pub fn draw_power(mut v: ui.View<Msg>, s: AppState) {
     v.row("power-grid", ui.Box { gap: 40.0, h: .Hug, align: .Start, w: .Fill }) { mut v =>
         v.col("power-left", ui.Box { gap: 0.0, h: .Hug, w: .Fill }) { mut v =>
             power_heading(mut v, t, "draw", "Power draw", 4u64, power_note(p.clone()))
-            if p.mem_total == 0u64 {
+            if !power_has_readings(p.clone()) {
                 v.spacer("power-unavail-gap", .Hug, .Fixed { pt: 12.0 })
-                v.text("power-unavail", "Power and clock readings aren't available on this machine.", muted_style(mut v, t))
+                v.text("power-unavail", "Power readings aren't available on this machine.", muted_style(mut v, t))
             } else {
                 v.spacer("power-big-gap", .Hug, .Fixed { pt: 16.0 })
                 let big = v.style(ui.Style { font: ui.Font.sized(58.0, ui.FACE_MEDIUM), color: .Some(t.text), text_trim: ui.TextTrim.Cap })
@@ -1266,18 +1313,15 @@ pub fn draw_power(mut v: ui.View<Msg>, s: AppState) {
             if p.mem_total > 0u64 {
                 let used_frac = (p.mem_used.to_f32() / p.mem_total.to_f32()).clamp(0.0, 1.0)
                 power_meter_row(mut v, t, "mem", "Memory in use", "${fmt_bytes(p.mem_used)} / ${fmt_bytes(p.mem_total)}", .Some(used_frac), used_frac >= 0.85, accent, true)
-                let pressure_txt = match p.mem_pressure_pct {
-                    .Some(pct) => {
-                        let label = if pct <= 35.0 { "Low" } else if pct <= 70.0 { "Moderate" } else { "High" }
-                        "${label} · ${fmt_percent(pct)}"
-                    }
-                    .None => "Unavailable".clone()
+                let pressure_txt = mem_pressure_text(p.mem_pressure)
+                let pressure_ink = match mem_pressure_tone(p.mem_pressure) {
+                    .Faint => faint_color()
+                    .Neutral => ink_color()
+                    .Normal => normal_c
+                    .Attention => atencao_c
+                    .Critical => critico_c
                 }
-                let pressure_ink = match p.mem_pressure_pct {
-                    .Some(pct) => if pct > 70.0 { critico_c } else if pct > 35.0 { atencao_c } else { normal_c }
-                    .None => faint_color()
-                }
-                power_info_row(mut v, t, "memp", "Memory pressure", pressure_txt, pressure_ink, true)
+                power_info_row(mut v, t, "memp", mem_pressure_label(p.mem_pressure), pressure_txt, pressure_ink, true)
                 power_info_row(mut v, t, "swap", "Swap in use", fmt_bytes(p.swap_used), ink_color(), false)
             } else {
                 v.spacer("mem-unavail-gap", .Hug, .Fixed { pt: 8.0 })
@@ -1286,7 +1330,7 @@ pub fn draw_power(mut v: ui.View<Msg>, s: AppState) {
             v.spacer("clocks-gap", .Hug, .Fixed { pt: 32.0 })
             power_heading(mut v, t, "clocks", "Clocks and fans", 8u64, "")
             v.spacer("clocks-rows-gap", .Hug, .Fixed { pt: 8.0 })
-            if p.mem_total == 0u64 {
+            if !clocks_have_readings(p.clone()) {
                 v.text("clocks-unavail", "Clock speeds unavailable on this machine.", muted_style(mut v, t))
             } else {
                 match p.perf_freq_mhz { .Some(f) => power_info_row(mut v, t, "perf", "Performance cores", fmt_frequency(f.to_u64()), ink_color(), true), .None => {} }
