@@ -36,9 +36,16 @@ Kitsara is named after the fennec fox. Its large ears work as heat radiators, wh
 
 ## Download and requirements
 
-There are no published releases yet. Build from source with the steps below; on Debian and Ubuntu you can also generate a `.deb` package locally.
+The [0.1.0 release](https://github.com/claudiumio/kitsara/releases/tag/v0.1.0) publishes the Linux amd64 package `kitsara_0.1.0_amd64.deb` with its `SHA256SUMS` checksums. It requires Linux amd64 on Ubuntu 24.04+ or Debian 13+ (glibc 2.38 or newer), an X11 display, and a Vulkan driver. This release has no signed macOS binary; on macOS, build from source with the steps below. On Linux you can also build from source or generate the `.deb` package locally.
 
-Requirements:
+```bash
+curl -LO https://github.com/claudiumio/kitsara/releases/download/v0.1.0/kitsara_0.1.0_amd64.deb
+curl -LO https://github.com/claudiumio/kitsara/releases/download/v0.1.0/SHA256SUMS
+sha256sum -c SHA256SUMS
+sudo apt install ./kitsara_0.1.0_amd64.deb
+```
+
+Building from source requires:
 
 - **Blood 0.0.20** on `PATH` (`~/.blood/bin`)
 - **Clang**. On Linux, use the repository's Clang wrapper through `BLOOD_CC`; the pinned `ui` 0.0.20 package needs Clang 19 or newer.

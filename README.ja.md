@@ -36,9 +36,16 @@ Kitsara はフェネックにちなんで名付けられました。大きな耳
 
 ## ダウンロードと要件
 
-公開されているリリースはまだありません。下記の手順でソースからビルドしてください。Debian と Ubuntu では `.deb` パッケージをローカルで生成できます。
+[リリース 0.1.0](https://github.com/claudiumio/kitsara/releases/tag/v0.1.0)では、Linux amd64 パッケージ `kitsara_0.1.0_amd64.deb` とチェックサムの `SHA256SUMS` を公開しています。Ubuntu 24.04+ または Debian 13+ の Linux amd64（glibc 2.38 以降）、X11 ディスプレイ、Vulkan ドライバーが必要です。このリリースには署名済みの macOS バイナリは含まれていません。macOS では下記の手順でソースからビルドしてください。Linux でもソースからビルドしたり、`.deb` パッケージをローカルで生成したりできます。
 
-要件:
+```bash
+curl -LO https://github.com/claudiumio/kitsara/releases/download/v0.1.0/kitsara_0.1.0_amd64.deb
+curl -LO https://github.com/claudiumio/kitsara/releases/download/v0.1.0/SHA256SUMS
+sha256sum -c SHA256SUMS
+sudo apt install ./kitsara_0.1.0_amd64.deb
+```
+
+ソースからビルドする場合の要件:
 
 - **Blood 0.0.20** が `PATH` にあること（`~/.blood/bin`）
 - **Clang**。Linux では `BLOOD_CC` を通してリポジトリの Clang ラッパーを使用します。固定された `ui` 0.0.20 パッケージには Clang 19 以降が必要です。

@@ -36,9 +36,16 @@ Kitsara는 페넥 여우의 이름을 따왔습니다. 큰 귀가 방열판처�
 
 ## 다운로드 및 요구 사항
 
-아직 공개된 릴리스가 없습니다. 아래 단계로 소스에서 빌드하세요. Debian과 Ubuntu에서는 `.deb` 패키지를 로컬에서 생성할 수도 있습니다.
+[0.1.0 릴리스](https://github.com/claudiumio/kitsara/releases/tag/v0.1.0)에서는 Linux amd64 패키지 `kitsara_0.1.0_amd64.deb`와 체크섬 `SHA256SUMS`를 제공합니다. Ubuntu 24.04+ 또는 Debian 13+의 Linux amd64(glibc 2.38 이상), X11 디스플레이, Vulkan 드라이버가 필요합니다. 이 릴리스에는 서명된 macOS 바이너리가 없습니다. macOS에서는 아래 단계로 소스에서 빌드하세요. Linux에서도 소스에서 빌드하거나 `.deb` 패키지를 로컬에서 생성할 수 있습니다.
 
-요구 사항:
+```bash
+curl -LO https://github.com/claudiumio/kitsara/releases/download/v0.1.0/kitsara_0.1.0_amd64.deb
+curl -LO https://github.com/claudiumio/kitsara/releases/download/v0.1.0/SHA256SUMS
+sha256sum -c SHA256SUMS
+sudo apt install ./kitsara_0.1.0_amd64.deb
+```
+
+소스에서 빌드하기 위한 요구 사항:
 
 - **Blood 0.0.20**이 `PATH`에 있음 (`~/.blood/bin`)
 - **Clang**. Linux에서는 `BLOOD_CC`를 통해 저장소의 Clang 래퍼를 사용합니다. 고정된 `ui` 0.0.20 패키지는 Clang 19 이상이 필요합니다.
