@@ -285,10 +285,6 @@ static int sysctl_str(const char *name, uint8_t *out, uint64_t cap) {
     if (sysctlbyname(name, out, &len, NULL, 0) != 0) {
         return -1;
     }
-    /* sysctl counts the terminating NUL. */
-    while (len > 0 && out[len - 1] == 0) {
-        len--;
-    }
     return (int32_t)len;
 }
 
