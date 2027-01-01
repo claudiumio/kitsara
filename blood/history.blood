@@ -3,6 +3,8 @@ namespace kitsara
 /// Rolling three-minute history of the general temperature, one sample per second.
 pub const HISTORY_LEN: u64 = 181u64
 pub const HISTORY_SPAN_SECS: u64 = 180u64
+/// Samples come about once a second and `at` is in whole seconds, so two seconds apart is still no gap.
+pub const HISTORY_GAP_SECS: u64 = 2u64
 
 @derive(Copy) pub struct HistorySample {
     pub temp_c: f32,
@@ -43,10 +45,17 @@ pub fn history_push(history: Vec<HistorySample>, value: f32, at: u64) -> Vec<His
     out
 }
 
-pub fn history_values(history: Vec<HistorySample>) -> Vec<f32> {
-    let out: Vec<f32> = []
-    for sample in history.view_of() { out.push(sample.temp_c) }
-    out
+/// Where a sample sits on the three-minute chart: 0 is the left edge, 1 is now.
+pub fn history_x(at: u64, now: u64) -> f32 {
+    if at >= now { return 1.0 }
+    let age = now - at
+    if age >= HISTORY_SPAN_SECS { return 0.0 }
+    1.0 - age.to_f32() / HISTORY_SPAN_SECS.to_f32()
+}
+
+/// True when readings are missing between two samples, so the chart must not join them.
+pub fn history_gap(prev_at: u64, at: u64) -> bool {
+    at > prev_at && at - prev_at > HISTORY_GAP_SECS
 }
 
 pub fn history_stats(history: Vec<HistorySample>) -> Option<HistoryStats> {

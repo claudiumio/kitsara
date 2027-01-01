@@ -99,34 +99,41 @@ fn hottest_core_text(cores: Vec<CoreReading>) -> str {
     }
 }
 
-fn draw_history_colored(mut c: ui.canvas.Ctx, history: Vec<HistorySample>, ink: ui.Color) {
+fn draw_history_colored(mut c: ui.canvas.Ctx, history: Vec<HistorySample>, now: u64, ink: ui.Color) {
     let n = history.len()
     if n < 2u64 { return }
-    let vals = history_values(history.clone())
-    let stats = match history_stats(history) {
+    let stats = match history_stats(history.clone()) {
         .Some(st) => st
         .None => return
     }
     let lo = stats.min_c - 2.0
     let hi = stats.max_c + 2.0
     let span = if hi - lo < 1.0 { 1.0 } else { hi - lo }
-    let w = c.bounds.w
+    // Leaves room for the marker on the newest sample.
+    let w = c.bounds.w - 4.0
     let h = c.bounds.h
-    let i = 1u64
+    let i = 0u64
     while i < n {
-        let x0 = (i - 1u64).to_f32() * w / (n - 1u64).to_f32()
-        let x1 = i.to_f32() * w / (n - 1u64).to_f32()
-        let y0 = h - ((vals[i - 1u64] - lo) / span) * h
-        let y1 = h - ((vals[i] - lo) / span) * h
-        c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND })
+        let x1 = history_x(history[i].at, now) * w
+        let y1 = h - ((history[i].temp_c - lo) / span) * h
+        if i > 0u64 && !history_gap(history[i - 1u64].at, history[i].at) {
+            let x0 = history_x(history[i - 1u64].at, now) * w
+            let y0 = h - ((history[i - 1u64].temp_c - lo) / span) * h
+            c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND })
+        } else if i + 1u64 < n && history_gap(history[i].at, history[i + 1u64].at) {
+            // A reading with gaps on both sides has no line to belong to.
+            c.arc(ui.canvas.Pt.new(x1, y1), 0.4, 0.0, 6.28318, ui.canvas.StrokeStyle { width: 0.8, ink })
+        }
         i += 1u64
     }
-    let last = vals[n - 1u64]
-    let ly = h - ((last - lo) / span) * h
-    c.arc(ui.canvas.Pt.new(w - 4.0, ly), 2.2, 0.0, 6.28318, ui.canvas.StrokeStyle { width: 4.4, ink })
+    let last = history[n - 1u64]
+    let ly = h - ((last.temp_c - lo) / span) * h
+    c.arc(ui.canvas.Pt.new(history_x(last.at, now) * w, ly), 2.2, 0.0, 6.28318, ui.canvas.StrokeStyle { width: 4.4, ink })
 }
 
-fn draw_sparkline(mut c: ui.canvas.Ctx, values: Vec<f32>, ink: ui.Color) {
+fn draw_sparkline(mut c: ui.canvas.Ctx, line: CoreHistorySample, ink: ui.Color) {
+    let values = line.values.clone()
+    let ages = line.ages.clone()
     let n = values.len()
     if n < 2u64 { return }
     let lo = values[0u64]
@@ -138,13 +145,19 @@ fn draw_sparkline(mut c: ui.canvas.Ctx, values: Vec<f32>, ink: ui.Color) {
     let span = if hi - lo < 1.0 { 1.0 } else { hi - lo }
     let w = c.bounds.w
     let h = c.bounds.h
-    let i = 1u64
+    let i = 0u64
     while i < n {
-        let x0 = (i - 1u64).to_f32() * w / (n - 1u64).to_f32()
-        let x1 = i.to_f32() * w / (n - 1u64).to_f32()
-        let y0 = h - ((values[i - 1u64] - lo) / span) * (h - 4.0) - 2.0
+        let x1 = core_history_x(ages[i]) * w
         let y1 = h - ((values[i] - lo) / span) * (h - 4.0) - 2.0
-        c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.StrokeStyle { width: 1.3, ink })
+        let joined = i > 0u64 && ages[i - 1u64] == ages[i] + 1u64
+        let joins_next = i + 1u64 < n && ages[i] == ages[i + 1u64] + 1u64
+        if joined {
+            let x0 = core_history_x(ages[i - 1u64]) * w
+            let y0 = h - ((values[i - 1u64] - lo) / span) * (h - 4.0) - 2.0
+            c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.StrokeStyle { width: 1.3, ink })
+        } else if !joins_next {
+            c.arc(ui.canvas.Pt.new(x1, y1), 0.35, 0.0, 6.28318, ui.canvas.StrokeStyle { width: 0.7, ink })
+        }
         i += 1u64
     }
 }
@@ -377,8 +390,9 @@ fn draw_block_col(mut v: ui.View<Msg>, s: AppState, block: BlockLayout, half: bo
             v.stack("chart-plot", ui.Box { style: plot_style, w: .Fill, h: .Fixed { pt: plot_h } }) { mut v =>
                 if s.history.len() >= 2u64 {
                     let hist = s.history.clone()
+                    let now = s.now_secs
                     v.canvas_static("history-chart-${plot_w}", ui.Size { w: plot_w, h: plot_h - 2.0 }, |mut c: ui.canvas.Ctx| {
-                        draw_history_colored(mut c, hist.clone(), line_ink)
+                        draw_history_colored(mut c, hist.clone(), now, line_ink)
                     })
                 } else {
                     let empty_style = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(faint_color()), text_align: .Some(ui.TextAlign.Center) })
@@ -395,9 +409,9 @@ fn draw_block_col(mut v: ui.View<Msg>, s: AppState, block: BlockLayout, half: bo
             let stat_lab = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(faint_color()) })
             let stat_val = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_TABULAR_MONO), color: .Some(muted_color()) })
             let st_opt = history_stats(s.history.clone())
-            let min_txt = match st_opt { .Some(st) => fmt_number(st.min_c, 1u64), .None => "—".clone() }
-            let avg_txt = match st_opt { .Some(st) => fmt_number(st.avg_c, 1u64), .None => "—".clone() }
-            let max_txt = match st_opt { .Some(st) => fmt_number(st.max_c, 1u64), .None => "—".clone() }
+            let min_txt = match st_opt { .Some(st) => "${fmt_number(st.min_c, 1u64)} °C", .None => "—".clone() }
+            let avg_txt = match st_opt { .Some(st) => "${fmt_number(st.avg_c, 1u64)} °C", .None => "—".clone() }
+            let max_txt = match st_opt { .Some(st) => "${fmt_number(st.max_c, 1u64)} °C", .None => "—".clone() }
             v.row("chart-stats", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
                 v.row("stat-min", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
                     v.text("stat-min-l", "Min", stat_lab)
@@ -565,7 +579,7 @@ pub fn draw_cores(mut v: ui.View<Msg>, s: AppState) {
         v.grid("cores-grid", ui.Box { gap: 0.0, w: .Fill }, cols, |mut v| {
             for core in s.snap.cores.view_of() {
                 let cid = core.label.clone()
-                let vals = core_history_values(s.core_history.clone(), cid.clone())
+                let spark = core_history_line(s.core_history.clone(), cid.clone())
                 let kind_letter = core.kind.code()
                 let kind_label = core.kind.title()
                 let tag_bg: Option<ui.Color> = match core.kind {
@@ -626,9 +640,9 @@ pub fn draw_cores(mut v: ui.View<Msg>, s: AppState) {
                         }
                     }
                     v.spacer("core-sp-gap-${cid}", .Hug, .Fixed { pt: 14.0 })
-                    if vals.len() >= 2u64 {
+                    if spark.values.len() >= 2u64 {
                         v.canvas_static("core-spark-${cid}", ui.Size { w: 150.0, h: 32.0 }, |mut c: ui.canvas.Ctx| {
-                            draw_sparkline(mut c, vals.clone(), line_color(0.50))
+                            draw_sparkline(mut c, spark.clone(), line_color(0.50))
                         })
                     } else {
                         v.spacer("core-spark-empty-${cid}", .Hug, .Fixed { pt: 32.0 })

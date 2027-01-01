@@ -41,9 +41,15 @@ pub fn core_history_push(history: Vec<CoreHistorySample>, cores: Vec<CoreReading
     out
 }
 
-pub fn core_history_values(history: Vec<CoreHistorySample>, label: str) -> Vec<f32> {
+pub fn core_history_line(history: Vec<CoreHistorySample>, label: str) -> CoreHistorySample {
     for entry in history.view_of() {
-        if entry.label == label { return entry.values.clone() }
+        if entry.label == label { return entry.clone() }
     }
-    []
+    CoreHistorySample { label: label.clone(), values: [], ages: [] }
+}
+
+/// Where a reading sits on the 90-second sparkline: 0 is the left edge, 1 is this tick.
+pub fn core_history_x(age: u64) -> f32 {
+    if age >= CORE_HISTORY_LEN { return 0.0 }
+    (CORE_HISTORY_LEN - 1u64 - age).to_f32() / (CORE_HISTORY_LEN - 1u64).to_f32()
 }
