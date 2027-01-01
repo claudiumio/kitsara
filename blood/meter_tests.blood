@@ -72,7 +72,7 @@ test "meter canvas draws one track stroke and adds the fill only when nonzero" {
 }
 
 @derive(Eq, Copy)
-enum MeterTestMsg { Raise, Lower, Hotter, Cooler }
+enum MeterTestMsg { Raise, Lower, Nudge, Jump, Warm, Hotter, Cooler }
 
 @derive(Copy)
 struct MeterTestState {
@@ -95,6 +95,9 @@ fn meter_test_update(mut s: MeterTestState, move msg: MeterTestMsg, move cmds: u
     match msg {
         .Raise => { s.pct = 85.0 }
         .Lower => { s.pct = 15.0 }
+        .Nudge => { s.pct = 85.5 }
+        .Jump => { s.pct = 95.0 }
+        .Warm => { s.temp = 45.2 }
         .Hotter => { s.temp = 95.0 }
         .Cooler => { s.temp = 35.0 }
     }
@@ -125,6 +128,26 @@ test "meter value changes spring to the new fraction and settle" {
     assert idle is ui.engine.FrameKind.Idle
 }
 
+test "a change under one segment holds the target and does not animate" {
+    let (w, s) = (ui.Scene.open<MeterTestMsg>(64u64, 200.0, 120.0), MeterTestState {})
+    let _ = meter_test_frame(mut w, mut s, 1u64)
+    ui.dispatch_with(mut w, mut s, .Raise, meter_test_draw, meter_test_update)
+    let _ = meter_test_frame(mut w, mut s, 1000u64)
+    assert !w.wants_frame_now()
+    // 85% -> 85.5% on a 98 px bar moves 0.49 px, inside the ~6 px segment.
+    ui.dispatch_with(mut w, mut s, .Nudge, meter_test_draw, meter_test_update)
+    let _ = meter_test_frame(mut w, mut s, 1016u64)
+    assert !w.wants_frame_now()
+    let idle = meter_test_frame(mut w, mut s, 1032u64)
+    assert idle is ui.engine.FrameKind.Idle
+    // 85% -> 95% moves 9.8 px, past the band, so it animates again.
+    ui.dispatch_with(mut w, mut s, .Jump, meter_test_draw, meter_test_update)
+    let _ = meter_test_frame(mut w, mut s, 1048u64)
+    assert w.wants_frame_now()
+    let _ = meter_test_frame(mut w, mut s, 5000u64)
+    assert !w.wants_frame_now()
+}
+
 test "reduced motion snaps meter changes without extra frames" {
     let (w, s) = (ui.Scene.open<MeterTestMsg>(64u64, 200.0, 120.0), MeterTestState {})
     let _ = meter_test_frame(mut w, mut s, 1u64)
@@ -141,8 +164,12 @@ test "temperature gauge marker springs between readings" {
     let (w, s) = (ui.Scene.open<MeterTestMsg>(64u64, 200.0, 120.0), MeterTestState { gauge: true })
     let _ = meter_test_frame(mut w, mut s, 1u64)
     assert !w.wants_frame_now()
+    // 0.2 C is 0.45 px on a 180 px gauge: held, no frames.
+    ui.dispatch_with(mut w, mut s, .Warm, meter_test_draw, meter_test_update)
+    let _ = meter_test_frame(mut w, mut s, 16u64)
+    assert !w.wants_frame_now()
     ui.dispatch_with(mut w, mut s, .Hotter, meter_test_draw, meter_test_update)
-    let _ = meter_test_frame(mut w, mut s, 1u64)
+    let _ = meter_test_frame(mut w, mut s, 32u64)
     assert w.wants_frame_now()
     let _ = meter_test_frame(mut w, mut s, 1000u64)
     assert !w.wants_frame_now()

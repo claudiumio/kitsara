@@ -87,6 +87,9 @@ pub fn accent_alpha(a: AppearanceSettings, alpha: f32) -> ui.Color { ui.Color.wi
 const METER_SEG_W: f32 = 4.0
 const METER_SEG_GAP: f32 = 2.0
 const METER_MIN_H: f32 = 4.0
+const METER_HYST_SEGMENTS: f32 = 1.0
+const GAUGE_HYST_PX: f32 = 1.0
+const METER_MOTION: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.12, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.10, bounce: 0.0 } }
 
 @derive(Eq, Show, Copy)
 pub struct MeterSegments {
@@ -115,6 +118,23 @@ pub fn meter_clamp_fraction(fraction: f32) -> f32 {
     fraction.clamp(0.0, 1.0)
 }
 
+/// Holds the previous target of the spring `name` while `target` stays within `hyst_px` of it, so
+/// sampling jitter smaller than the bar's own step does not restart the spring. Returns `target`
+/// when the spring is new or the value moved past the band.
+pub fn meter_hold_target<Msg>(v: ui.View<Msg>, name: str, target: f32, hyst_px: f32, width: f32) -> f32 {
+    if !(width > 0.0) || !(hyst_px > 0.0) || !std.f32.is_finite(width) || !std.f32.is_finite(hyst_px) { return target }
+    if !(v.springs.pref is ui.MotionPref.Full) { return target }
+    let id = v.scope_id().child(name)
+    for s in v.springs.items {
+        if s.id == id {
+            let prev = meter_clamp_fraction(ui.motion.Track.target(s.track))
+            if std.f32.abs(target - prev) * width < hyst_px { return prev }
+            break
+        }
+    }
+    target
+}
+
 pub fn meter_fill_px(fraction: f32, width: f32) -> f32 {
     let f = meter_clamp_fraction(fraction)
     let w = if std.f32.is_finite(width) && width > 0.0 { width } else { 0.0 }
@@ -139,10 +159,12 @@ pub fn draw_meter_canvas(mut c: ui.canvas.Ctx, width: f32, height: f32, seg: Met
 pub fn draw_meter<Msg>(mut v: ui.View<Msg>, key: str, fraction: f32, width: f32, height: f32, ink: ui.Color) {
     let w = if std.f32.is_finite(width) && width > 0.0 { width } else { 0.0 }
     if !(w > 0.0) { return }
-    let target = meter_clamp_fraction(fraction)
-    let shown = meter_clamp_fraction(v.spring("meter-${key}", target, ui.motion.SWIFT))
     let h = if std.f32.is_finite(height) && height > METER_MIN_H { height } else { METER_MIN_H }
     let seg = meter_segments(w, METER_SEG_W, METER_SEG_GAP)
+    let name = "meter-${key}"
+    let exact = meter_clamp_fraction(fraction)
+    let target = meter_hold_target(v, name, exact, seg.pitch * METER_HYST_SEGMENTS, w)
+    let shown = meter_clamp_fraction(v.spring(name, target, METER_MOTION))
     let fill = meter_fill_px(shown, w)
     v.canvas_static("${key}-bar", ui.Size { w, h }, |mut c: ui.canvas.Ctx| {
         draw_meter_canvas(mut c, w, h, seg, fill, track_color(), ink)
@@ -262,8 +284,10 @@ pub fn draw_ambient_grid(mut c: ui.canvas.Ctx, appearance: AppearanceSettings, s
 }
 
 pub fn draw_gauge<Msg>(mut v: ui.View<Msg>, key: str, width: f32, temp: f32, color: ui.Color, track: ui.Color, faint: ui.Color) {
-    let target = ((temp - 30.0) / 80.0).clamp(0.0, 1.0)
-    let pct = meter_clamp_fraction(v.spring("gauge-${key}", target, ui.motion.SWIFT))
+    let name = "gauge-${key}"
+    let exact = ((temp - 30.0) / 80.0).clamp(0.0, 1.0)
+    let target = meter_hold_target(v, name, exact, GAUGE_HYST_PX, width)
+    let pct = meter_clamp_fraction(v.spring(name, target, METER_MOTION))
     let marker_x = pct * (width - 1.0)
     let seg = meter_segments(width, METER_SEG_W, METER_SEG_GAP)
     let fill = if width > 1.0 { meter_fill_px(pct, width - 1.0) } else { 0.0 }

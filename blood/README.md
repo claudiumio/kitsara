@@ -54,7 +54,7 @@ Blood 0.0.20. Termos do domínio em [`../GLOSSARY.md`](../GLOSSARY.md).
   para não expor o corpo em argv. A origem do site vem de `KITSARA_SITE_URL` (padrão
   `https://kitsara.app`). O contrato está em `docs/PROTOCOLO-CONTRIBUIDORES.md` do repositório
   privado do site.
-- **Testes**: 105 testes Blood cobrindo SMC, sensores, histórico, topologia/telemetria Linux,
+- **Testes**: 106 testes Blood cobrindo SMC, sensores, histórico, topologia/telemetria Linux,
   potência do Overview, disponibilidade de potência, Storage, permissões, IA, workers de Storage,
   contribuidor, limpeza, auditoria, validação de symlinks, comandos da UI, medidores
   (geometria segmentada, preenchimento e transição de valor) e configuração curl via stdin.

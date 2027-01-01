@@ -504,11 +504,11 @@ priv fn gui_run() -> u8 needs { ui.WindowHost, Platform, std.sys.Stdio, std.sys.
                 // scene clock would still hold the last host timestamp and a spring started now
                 // would begin up to a sample period in the past and snap on the first tick.
                 w.input_with(mut app, .Tick { now_ns: std.perf.now_ns() }, draw, on)
-                // Value transitions only need 60 fps; the host ticks at 120 Hz, so pure-motion
-                // frames skip the second half of each 16 ms budget instead of redrawing twice.
+                // Value transitions only need 30 fps; the host ticks at 120 Hz, so pure-motion
+                // frames skip ticks instead of redrawing the window on every one of them.
                 let motion_only = w.pending is ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Motion }
                     || w.pending is ui.engine.FrameKind.Paint
-                if !motion_only || present_timer.elapsed_ms() >= 16u64 {
+                if !motion_only || present_timer.elapsed_ms() >= 33u64 {
                     let k = w.step_with(app, mut sh, text, draw)
                     if !(k is ui.engine.FrameKind.Idle) {
                         let _ = sh.present(mut w, k, w.wants_frame())
