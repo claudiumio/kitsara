@@ -234,9 +234,13 @@ pub fn ai_status_for_scan(scan_ai: AiStatus, enabled: bool) -> AiStatus {
 }
 
 pub fn ai_enrich(mut scan: StorageScan, enabled: bool, now: u64, cancel: std.sync.Atomic<u64>) -> AiStatus needs { std.sys.Process, Platform } {
+    ai_enrich_with_helper(mut scan, enabled, now, cancel, helper_path())
+}
+
+fn ai_enrich_with_helper(mut scan: StorageScan, enabled: bool, now: u64, cancel: std.sync.Atomic<u64>, resolved_helper: Option<str>) -> AiStatus needs { std.sys.Process, Platform } {
     if !enabled { return ai_off_status() }
     if work_cancelled(cancel) { return scan.ai.clone() }
-    let helper = match helper_path() {
+    let helper = match resolved_helper {
         .Some(value) => value
         .None => return rules_only_ai(Option<str>.Some("On-device AI is not available in this build.".clone()))
     }

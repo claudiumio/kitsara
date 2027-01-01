@@ -83,6 +83,7 @@ fn worker_scan(
     prog: std.sync.Shared<std.sync.Mutex<ScanProgress>>,
     cancel: std.sync.Atomic<u64>,
     ai_enabled: bool,
+    ai_helper: Option<str>,
 ) -> StorageScan needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, Platform } {
     let now = now_seconds()
     worker_publish(prog, empty_scan_progress())
@@ -99,7 +100,7 @@ fn worker_scan(
         }
         if ai_enabled {
             worker_publish_scan_phase(prog, scan.clone(), "Explanations".clone(), Option<str>.Some("Explaining items with on-device AI".clone()))
-            let status = ai_enrich(mut scan, true, now, cancel)
+            let status = ai_enrich_with_helper(mut scan, true, now, cancel, ai_helper.clone())
             scan.ai = status
         }
     }
@@ -197,7 +198,7 @@ pub fn storage_worker_loop(
             .Ok { value } => {
                 match value {
                     .Scan { ai_enabled } => {
-                        let scan = worker_scan(prog, cancel, ai_enabled)
+                        let scan = worker_scan(prog, cancel, ai_enabled, helper_path())
                         if !is_cancelled_scan(scan.clone()) {
                             last_scan = Option<StorageScan>.Some(scan.clone())
                         }
