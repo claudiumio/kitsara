@@ -968,12 +968,14 @@ fn draw_storage_tab(mut v: ui.View<Msg>, s: AppState, card: ui.StyleId, list: ui
 
                 // AI status bar
                 v.row("storage-ai-bar", ui.Box { style: clear_box, gap: 12.0, align: .Center, h: .Hug }) { mut v =>
-                    let ai_detail = match scan.ai.detail.clone() {
-                        .Some(d) => if d != "" { d } else if scan.ai.available { "Explanations stay on this machine.".clone() } else { "The local model is not available, so Kitsara uses its built-in rules.".clone() }
-                        .None => if scan.ai.available { "Explanations stay on this machine.".clone() } else { "The local model is not available, so Kitsara uses its built-in rules.".clone() }
+                    let ai = ai_status_for_scan(scan.ai.clone(), s.settings.ai_explanations)
+                    let ai_detail = match ai.detail.clone() {
+                        .Some(d) => if d != "" { d } else if ai.available { "Explanations stay on this machine.".clone() } else { "The local model is not available, so Kitsara uses its built-in rules.".clone() }
+                        .None => if ai.available { "Explanations stay on this machine.".clone() } else { "The local model is not available, so Kitsara uses its built-in rules.".clone() }
                     }
+                    let ai_label = if ai.label != "" { ai.label.clone() } else if ai.available { "On-device AI".clone() } else { "Rules only".clone() }
                     v.col("storage-ai-copy", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-                        v.text_box("storage-ai-label", if scan.ai.available { "On-device AI" } else { "Rules only" }, .Fill, .Hug, subhead)
+                        v.text_box("storage-ai-label", ai_label, .Fill, .Hug, subhead)
                         v.text_box("storage-ai-detail", ai_detail, .Fill, .Hug, muted)
                     }
                     let ai_hit = v.style(ui.Style {
