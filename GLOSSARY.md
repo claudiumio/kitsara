@@ -18,8 +18,10 @@ referem-se a [`blood/`](blood/README.md).
   quente e crítico, com histerese para não oscilar entre faixas.
 - **Thermal pressure**: sinal de pressão térmica do sistema. No macOS vem do `notify`; no Linux é
   aproximado pelos trip points de `thermal_zone` e pode ficar indisponível.
-- **Memory pressure**: percentual de pressão de memória, lido de `kern.memorystatus_level` no
-  macOS e de `/proc/pressure/memory` no Linux.
+- **Memory pressure**: no macOS, percentual derivado de `kern.memorystatus_level` (`100 - nível`),
+  exibido como Low/Moderate/High. No Linux, `/proc/pressure/memory` fornece o `some avg10`
+  (fração do tempo com tarefas em stall de memória na janela de 10 s), exibido como Memory stall
+  (PSI) sem os limiares do macOS.
 - **Snapshot** (`telemetry.blood`): retrato de uma amostragem de 1 s, consumido pela UI e pelo
   histórico de 3 minutos.
 

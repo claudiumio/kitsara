@@ -26,12 +26,37 @@ fn test_power_reading(
         mem_used: 0u64,
         mem_total: 1u64,
         swap_used: 0u64,
-        mem_pressure_pct: Option<f32>.None,
+        mem_pressure: MemPressureReading.MemoryStatus { pct: Option<f32>.None },
         battery_percent: Option<u64>.None,
         battery_charging: false,
         battery_plugged: Option<bool>.None,
         fans: [],
     }
+}
+
+test "linux memory stall reading does not use macOS pressure thresholds" {
+    let low = MemPressureReading.MemoryStatus { pct: Option<f32>.Some(20.0) }
+    assert mem_pressure_label(low) == "Memory pressure"
+    assert mem_pressure_text(low) == "Low · 20%"
+    assert mem_pressure_tone(low) is .Normal
+    let moderate = MemPressureReading.MemoryStatus { pct: Option<f32>.Some(50.0) }
+    assert mem_pressure_text(moderate) == "Moderate · 50%"
+    assert mem_pressure_tone(moderate) is .Attention
+    let high = MemPressureReading.MemoryStatus { pct: Option<f32>.Some(85.0) }
+    assert mem_pressure_text(high) == "High · 85%"
+    assert mem_pressure_tone(high) is .Critical
+    let stall = MemPressureReading.PsiSomeAvg10 { pct: Option<f32>.Some(20.0) }
+    assert mem_pressure_label(stall) == "Memory stall (PSI)"
+    assert mem_pressure_text(stall) == "20% · 10s avg"
+    assert mem_pressure_tone(stall) is .Neutral
+    let mac_none = MemPressureReading.MemoryStatus { pct: Option<f32>.None }
+    assert mem_pressure_label(mac_none) == "Memory pressure"
+    assert mem_pressure_text(mac_none) == "Unavailable"
+    assert mem_pressure_tone(mac_none) is .Faint
+    let psi_none = MemPressureReading.PsiSomeAvg10 { pct: Option<f32>.None }
+    assert mem_pressure_label(psi_none) == "Memory stall (PSI)"
+    assert mem_pressure_text(psi_none) == "Unavailable"
+    assert mem_pressure_tone(psi_none) is .Faint
 }
 
 test "overview power falls back to measured cpu and gpu watts" {
