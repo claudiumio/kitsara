@@ -931,7 +931,7 @@ fn linux_chip_identity() -> ChipInfo needs { std.sys.Fs, Platform } {
             .None => "Linux".clone()
         }
     }
-    let memory_gb = Platform.ks_sys_u64(0) / 1073741824u64
+    let memory_gb = memory_gb_round(Platform.ks_sys_u64(0))
     ChipInfo { brand, model, memory_gb, cores: 0u64, gpu_cores: 0u64, core_gaps: [] }
 }
 

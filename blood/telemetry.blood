@@ -442,7 +442,7 @@ pub fn sampler_open() -> Option<Sampler> needs { Platform } {
     let brand = read_sys_info(0)
     if brand == "" { brand = "Mac".clone() }
     let model = read_sys_info(1)
-    let memory_gb = Platform.ks_sys_u64(0) / 1073741824u64
+    let memory_gb = memory_gb_round(Platform.ks_sys_u64(0))
     let tiers = perflevel_tiers()
     let is_vm = Platform.ks_is_vm() != 0i32
     let session = match smc_open() {
@@ -786,4 +786,8 @@ pub fn ActiveSampler.close(move a: ActiveSampler) needs { Platform } {
         }
         .Linux(_) => {}
     }
+}
+
+pub fn memory_gb_round(bytes: u64) -> u64 {
+    (bytes + 536870912u64) / 1073741824u64
 }

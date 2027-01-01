@@ -1,0 +1,8 @@
+namespace kitsara
+
+test "memory size rounds to the nearest whole gigabyte" {
+    assert memory_gb_round(0u64) == 0u64
+    assert memory_gb_round(1610612736u64) == 2u64
+    assert memory_gb_round(16750372454u64) == 16u64
+    assert memory_gb_round(17179869184u64) == 16u64
+}
