@@ -31,7 +31,7 @@ Blood 0.0.20. Termos do domínio em [`../GLOSSARY.md`](../GLOSSARY.md).
   completos medidos pela fonte, grade de núcleos e busca/filtro de sensores.
 - **Storage** (`storage_worker.blood`, `storage.blood`): worker em background para scan, limpeza,
   limpeza automática e refresh da Lixeira, com progresso e cancelamento preservando o scan
-  anterior; cancelamento anterior ao início é respeitado; orçamento de entradas avisa quando
+  anterior; cancelamento é respeitado antes do início e durante a fase de IA; orçamento de entradas avisa quando
   interrompe Downloads ou a árvore da home. Regras de risco, áreas protegidas, validação contra
   symlinks e caminhos fora das raízes permitidas, permissões em `permissions.json`, grupos Safe /
   Needs review / Protected / Large, seleção individual/em massa, confirmação e movimentação para
@@ -54,7 +54,7 @@ Blood 0.0.20. Termos do domínio em [`../GLOSSARY.md`](../GLOSSARY.md).
   para não expor o corpo em argv. A origem do site vem de `KITSARA_SITE_URL` (padrão
   `https://kitsara.app`). O contrato está em `docs/PROTOCOLO-CONTRIBUIDORES.md` do repositório
   privado do site.
-- **Testes**: 94 testes Blood cobrindo SMC, sensores, histórico, topologia/telemetria Linux,
+- **Testes**: 98 testes Blood cobrindo SMC, sensores, histórico, topologia/telemetria Linux,
   potência do Overview, disponibilidade de potência, Storage, permissões, IA, workers de Storage,
   contribuidor, limpeza, auditoria, validação de symlinks, comandos da UI e configuração curl via
   stdin.

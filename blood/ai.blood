@@ -169,9 +169,15 @@ fn run_helper(helper: str, input: str) -> Result<str, str> needs { std.sys.Proce
         if timed_out { return std.Result.Err { error: "On-device AI timed out; using rules only.".clone() } }
         return std.Result.Err { error: "On-device AI helper failed.".clone() }
     }
-    let _closed = try { std.sys.PipeChild.close(move child)?; true } catch {
+    let closed = try { std.sys.PipeChild.close(move child)? } catch {
         std.sys.IoError { .. } => return std.Result.Err { error: "On-device AI helper failed.".clone() }
     }
+    if closed.timed_out { return std.Result.Err { error: "On-device AI timed out; using rules only.".clone() } }
+    let exited_ok = match closed.status {
+        .Code { code } => code == 0u8,
+        _ => false,
+    }
+    if !exited_ok { return std.Result.Err { error: "On-device AI helper failed.".clone() } }
     let text = std.bytes.Bytes.to_str(collected) catch {
         std.Malformed { .. } => return std.Result.Err { error: "On-device AI returned an unreadable answer.".clone() }
     }
@@ -210,9 +216,31 @@ fn request_item(item: StorageItem, now: u64) -> AiRequestItem {
     }
 }
 
-pub fn ai_enrich(mut scan: StorageScan, enabled: bool, now: u64) -> AiStatus needs { std.sys.Process, Platform } {
-    if !enabled { return rules_only_ai(Option<str>.Some("AI explanations are off.".clone())) }
-    let helper = match helper_path() {
+pub fn ai_off_status() -> AiStatus {
+    rules_only_ai(Option<str>.Some("AI explanations are off.".clone()))
+}
+
+pub fn ai_status_for_scan(scan_ai: AiStatus, enabled: bool) -> AiStatus {
+    if !enabled { return ai_off_status() }
+    let was_off = match scan_ai.detail.clone() {
+        .Some(detail) => detail == "AI explanations are off.",
+        .None => false,
+    }
+    if was_off {
+        rules_only_ai(Option<str>.Some("Run a new scan to get AI explanations.".clone()))
+    } else {
+        scan_ai
+    }
+}
+
+pub fn ai_enrich(mut scan: StorageScan, enabled: bool, now: u64, cancel: std.sync.Atomic<u64>) -> AiStatus needs { std.sys.Process, Platform } {
+    ai_enrich_with_helper(mut scan, enabled, now, cancel, helper_path())
+}
+
+fn ai_enrich_with_helper(mut scan: StorageScan, enabled: bool, now: u64, cancel: std.sync.Atomic<u64>, resolved_helper: Option<str>) -> AiStatus needs { std.sys.Process, Platform } {
+    if !enabled { return ai_off_status() }
+    if work_cancelled(cancel) { return scan.ai.clone() }
+    let helper = match resolved_helper {
         .Some(value) => value
         .None => return rules_only_ai(Option<str>.Some("On-device AI is not available in this build.".clone()))
     }
@@ -225,6 +253,7 @@ pub fn ai_enrich(mut scan: StorageScan, enabled: bool, now: u64) -> AiStatus nee
         std.Result.Ok { value } => value
         std.Result.Err { error } => return rules_only_ai(Option<str>.Some(error))
     }
+    if work_cancelled(cancel) { return scan.ai.clone() }
     match apply_ai_output(mut scan, output) {
         std.Result.Ok { value } => value
         std.Result.Err { error } => rules_only_ai(Option<str>.Some(error))
