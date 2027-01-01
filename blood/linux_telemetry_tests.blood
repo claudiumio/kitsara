@@ -488,3 +488,10 @@ test "linux platform counters and sampler collect on this machine" {
         }
     }
 }
+
+test "chip names drop the terminator that sysctl counts" {
+    let raw: [u8; 9] = [65u8, 112u8, 112u8, 108u8, 101u8, 32u8, 77u8, 50u8, 0u8]
+    assert c_text(raw[0..9]) == "Apple M2"
+    assert c_text(raw[0..8]) == "Apple M2"
+    assert family_for_brand(c_text(raw[0..9])) == "M2"
+}
