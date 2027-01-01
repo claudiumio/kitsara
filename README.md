@@ -58,7 +58,7 @@ O CI em `.github/workflows/blood.yml` também gera, instala e testa esse pacote.
 
 ## Estrutura
 
-- `blood/`: app em Blood — código (`.blood`), shims nativos (`platform/macos.m`, `platform/linux.c`, `platform/linux_tray.c`), wrapper de Clang e 91 testes.
+- `blood/`: app em Blood — código (`.blood`), shims nativos (`platform/macos.m`, `platform/linux.c`, `platform/linux_tray.c`), wrapper de Clang e 92 testes.
 - [`blood/README.md`](blood/README.md): módulos, plataformas, dados de configuração e o que ainda falta.
 - [`GLOSSARY.md`](GLOSSARY.md): termos do domínio usados no código e na documentação.
 - [`docs/adr/`](docs/adr/): decisões de arquitetura (app em Blood no repo público, site no privado; sem licença, contribuição voluntária).
