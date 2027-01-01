@@ -224,3 +224,70 @@ test "storage command flush ignores late cancel and clears stale flag before sca
     }
     std.sync.Channel.release<StorageCmd>(move cmd_ch)
 }
+
+fn ui_test_storage_ai_path(leaf: str) -> ui.Id {
+    ui.key("app-root").child("shell").child("main").child("main-content").child("storage-scroll").child("storage-ai-bar").child("storage-ai-copy").child(leaf)
+}
+
+fn ui_test_storage_ai_speak(app: AppState, leaf: str) -> str {
+    let w = ui.Scene.open<Msg>(4096u64, WIN_W, WIN_H)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(app, mut shell, ui.OutlineText {}, draw)
+    w.a11y.speak(ui_test_storage_ai_path(leaf))
+}
+
+test "storage AI bar shows the helper label and detail" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/test/.config")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/test/.local/share")
+        let app = ui_test_state()
+        app.tab = Tab.Storage
+        app.storage_scan = Option<StorageScan>.Some(StorageScan {
+            scan_id: "scan-ai".clone(), scanned_at: 1u64, duration_ms: 0u64, disk_total: 100u64, disk_free: 50u64,
+            ai: AiStatus { available: true, label: "Local model".clone(), detail: Option<str>.Some("Stays local".clone()) },
+            items: [], safe_bytes: 0u64, review_bytes: 0u64, protected_bytes: 0u64, large_bytes: 0u64, warnings: [],
+        })
+        assert ui_test_storage_ai_speak(app, "storage-ai-label".clone()) == "Local model, text"
+        assert ui_test_storage_ai_speak(app, "storage-ai-detail".clone()) == "Stays local, text"
+    }
+}
+
+test "toggling AI explanations refreshes the storage AI bar" {
+    provide { Platform, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.SystemProcess, std.sys.Random.Live } {
+        std.sys.Env.Test.set("HOME", "/home/test")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/home/test/.config")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/home/test/.local/share")
+        let app = ui_test_state()
+        app.tab = Tab.Storage
+        app.storage_scan = Option<StorageScan>.Some(StorageScan {
+            scan_id: "scan-ai".clone(), scanned_at: 1u64, duration_ms: 0u64, disk_total: 100u64, disk_free: 50u64,
+            ai: AiStatus { available: true, label: "Local model".clone(), detail: Option<str>.Some("Stays local".clone()) },
+            items: [], safe_bytes: 0u64, review_bytes: 0u64, protected_bytes: 0u64, large_bytes: 0u64, warnings: [],
+        })
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = on(mut app, move Msg.ToggleAIExplanations, move cmds)
+        assert !app.settings.ai_explanations
+        assert ui_test_storage_ai_speak(app, "storage-ai-label".clone()) == "Rules only, text"
+        assert ui_test_storage_ai_speak(app, "storage-ai-detail".clone()) == "AI explanations are off., text"
+        let cmds2 = ui.Cmds.new<Msg>()
+        let _ = on(mut app, move Msg.ToggleAIExplanations, move cmds2)
+        assert app.settings.ai_explanations
+        assert ui_test_storage_ai_speak(app, "storage-ai-label".clone()) == "Local model, text"
+        assert ui_test_storage_ai_speak(app, "storage-ai-detail".clone()) == "Stays local, text"
+
+        let app_off = ui_test_state()
+        app_off.tab = Tab.Storage
+        app_off.settings.ai_explanations = false
+        app_off.storage_scan = Option<StorageScan>.Some(StorageScan {
+            scan_id: "scan-off".clone(), scanned_at: 1u64, duration_ms: 0u64, disk_total: 100u64, disk_free: 50u64,
+            ai: ai_off_status(),
+            items: [], safe_bytes: 0u64, review_bytes: 0u64, protected_bytes: 0u64, large_bytes: 0u64, warnings: [],
+        })
+        let cmds3 = ui.Cmds.new<Msg>()
+        let _ = on(mut app_off, move Msg.ToggleAIExplanations, move cmds3)
+        assert app_off.settings.ai_explanations
+        assert ui_test_storage_ai_speak(app_off, "storage-ai-label".clone()) == "Rules only, text"
+        assert ui_test_storage_ai_speak(app_off, "storage-ai-detail".clone()) == "Run a new scan to get AI explanations., text"
+    }
+}

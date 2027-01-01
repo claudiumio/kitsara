@@ -1196,16 +1196,15 @@ fn finalize_scan(
 }
 
 fn finish_work(cancel: std.sync.Atomic<u64>, mut work: ScanWork, started_ns: u64) -> StorageScan needs { Platform } {
-    if work_cancelled(cancel) {
+    let cancelled = work_cancelled(cancel)
+    if cancelled {
         work.items.clear()
-        let present = vec_has(work.warnings.clone(), "Scan cancelled.".clone())
-        if !present { work.warnings.push("Scan cancelled.".clone()) }
     }
     let elapsed_ns = std.perf.now_ns().saturating_sub(started_ns)
     let duration_ms = elapsed_ns / 1000000u64
     let disk_total = Platform.ks_disk_total()
     let disk_free = Platform.ks_disk_free()
-    finalize_scan(
+    let scan = finalize_scan(
         work.items.clone(),
         work.scan_id.clone(),
         work.now,
@@ -1218,6 +1217,7 @@ fn finish_work(cancel: std.sync.Atomic<u64>, mut work: ScanWork, started_ns: u64
         work.warnings.clone(),
         [],
     )
+    if cancelled { cancel_scan(scan) } else { scan }
 }
 
 fn run_scan(
@@ -1976,6 +1976,24 @@ pub fn cleanup_warnings(outcome: CleanupOutcome) -> Vec<str> {
 
 pub fn is_cancelled_scan(scan: StorageScan) -> bool {
     vec_has(scan.warnings.clone(), "Scan cancelled.".clone())
+}
+
+pub fn cancel_scan(scan: StorageScan) -> StorageScan {
+    let next = scan.clone()
+    next.items = []
+    next.safe_items = []
+    next.review_items = []
+    next.protected_items = []
+    next.large_items = []
+    next.safe_bytes = 0u64
+    next.review_bytes = 0u64
+    next.protected_bytes = 0u64
+    next.large_bytes = 0u64
+    next.snapshots = []
+    if !vec_has(next.warnings.clone(), "Scan cancelled.".clone()) {
+        next.warnings.push("Scan cancelled.".clone())
+    }
+    next
 }
 
 pub fn apply_finished_scan(previous: Option<StorageScan>, next: StorageScan) -> Option<StorageScan> {
