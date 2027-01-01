@@ -84,15 +84,69 @@ pub fn motion_pref(enabled: bool) -> ui.MotionPref {
 }
 pub fn accent_alpha(a: AppearanceSettings, alpha: f32) -> ui.Color { ui.Color.with_alpha(accent_color(a), alpha) }
 
-pub fn draw_meter<Msg>(mut v: ui.View<Msg>, key: str, fraction: f32, width: f32, height: f32, ink: ui.Color) {
-    let frac = fraction.clamp(0.0, 1.0)
-    let h = height.max(3.0)
-    let fill_w = if frac > 0.0 { (width * frac).max(3.0) } else { 0.0 }
-    let track_style = v.style(ui.Style { bg: .Some(track_color()), radius: h * 0.5, corners: .Capsule })
-    let fill_style = v.style(ui.Style { bg: .Some(ink), radius: h * 0.5, corners: .Capsule })
-    v.row("${key}-track", ui.Box { style: track_style, w: .Fixed { pt: width }, h: .Fixed { pt: h } }) { mut v =>
-        v.rect("${key}-fill", ui.Box { style: fill_style, w: .Fixed { pt: fill_w }, h: .Fixed { pt: h } })
+const METER_SEG_W: f32 = 4.0
+const METER_SEG_GAP: f32 = 2.0
+const METER_MIN_H: f32 = 4.0
+
+@derive(Eq, Show, Copy)
+pub struct MeterSegments {
+    count: u64
+    pitch: f32
+    seg_w: f32
+    duty: f32
+}
+
+pub fn meter_segments(width: f32, seg_w: f32, gap: f32) -> MeterSegments {
+    let w = if std.f32.is_finite(width) && width > 0.0 { width } else { 0.0 }
+    if !(w > 0.0) { return MeterSegments { count: 0u64, pitch: 0.0, seg_w: 0.0, duty: 0.0 } }
+    let sw = if std.f32.is_finite(seg_w) && seg_w > 0.0 { seg_w } else { 1.0 }
+    let gp = if std.f32.is_finite(gap) && gap > 0.0 { gap } else { 0.0 }
+    if w <= sw { return MeterSegments { count: 1u64, pitch: w, seg_w: w, duty: 1.0 } }
+    let n_raw = ((w + gp) / (sw + gp)).to_u64()
+    let n = if n_raw < 1u64 { 1u64 } else { n_raw }
+    if n <= 1u64 { return MeterSegments { count: 1u64, pitch: w, seg_w: w, duty: 1.0 } }
+    let pitch = (w - sw) / (n - 1u64).to_f32()
+    let duty = (sw / pitch).clamp(0.0, 1.0)
+    MeterSegments { count: n, pitch, seg_w: sw, duty }
+}
+
+pub fn meter_clamp_fraction(fraction: f32) -> f32 {
+    if !std.f32.is_finite(fraction) { return 0.0 }
+    fraction.clamp(0.0, 1.0)
+}
+
+pub fn meter_fill_px(fraction: f32, width: f32) -> f32 {
+    let f = meter_clamp_fraction(fraction)
+    let w = if std.f32.is_finite(width) && width > 0.0 { width } else { 0.0 }
+    w * f
+}
+
+pub fn draw_meter_canvas_at(mut c: ui.canvas.Ctx, x0: f32, y: f32, width: f32, height: f32, seg: MeterSegments, fill_px: f32, track: ui.Color, ink: ui.Color) {
+    if !(width > 0.0) || !(height > 0.0) || seg.count == 0u64 || !(seg.pitch > 0.0) { return }
+    let track_st = ui.canvas.StrokeStyle { width: height, ink: track, caps: ui.CAP_DASH, dash_period: seg.pitch, dash_duty: seg.duty }
+    ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x0, y), ui.canvas.Pt.new(x0 + width, y), track_st)
+    let fill = fill_px.clamp(0.0, width)
+    if fill > 0.0 {
+        let fill_st = ui.canvas.StrokeStyle { width: height, ink, caps: ui.CAP_DASH, dash_period: seg.pitch, dash_duty: seg.duty }
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(x0, y), ui.canvas.Pt.new(x0 + fill, y), fill_st)
     }
+}
+
+pub fn draw_meter_canvas(mut c: ui.canvas.Ctx, width: f32, height: f32, seg: MeterSegments, fill_px: f32, track: ui.Color, ink: ui.Color) {
+    draw_meter_canvas_at(mut c, 0.0, height * 0.5, width, height, seg, fill_px, track, ink)
+}
+
+pub fn draw_meter<Msg>(mut v: ui.View<Msg>, key: str, fraction: f32, width: f32, height: f32, ink: ui.Color) {
+    let w = if std.f32.is_finite(width) && width > 0.0 { width } else { 0.0 }
+    if !(w > 0.0) { return }
+    let target = meter_clamp_fraction(fraction)
+    let shown = meter_clamp_fraction(v.spring("meter-${key}", target, ui.motion.SWIFT))
+    let h = if std.f32.is_finite(height) && height > METER_MIN_H { height } else { METER_MIN_H }
+    let seg = meter_segments(w, METER_SEG_W, METER_SEG_GAP)
+    let fill = meter_fill_px(shown, w)
+    v.canvas_static("${key}-bar", ui.Size { w, h }, |mut c: ui.canvas.Ctx| {
+        draw_meter_canvas(mut c, w, h, seg, fill, track_color(), ink)
+    })
 }
 
 fn ambient_mask_alpha(d: f32) -> f32 {
@@ -208,8 +262,11 @@ pub fn draw_ambient_grid(mut c: ui.canvas.Ctx, appearance: AppearanceSettings, s
 }
 
 pub fn draw_gauge<Msg>(mut v: ui.View<Msg>, key: str, width: f32, temp: f32, color: ui.Color, track: ui.Color, faint: ui.Color) {
-    let pct = ((temp - 30.0) / 80.0).clamp(0.0, 1.0)
+    let target = ((temp - 30.0) / 80.0).clamp(0.0, 1.0)
+    let pct = meter_clamp_fraction(v.spring("gauge-${key}", target, ui.motion.SWIFT))
     let marker_x = pct * (width - 1.0)
+    let seg = meter_segments(width, METER_SEG_W, METER_SEG_GAP)
+    let fill = if width > 1.0 { meter_fill_px(pct, width - 1.0) } else { 0.0 }
     v.canvas_static("${key}-canvas", ui.Size { w: width, h: 24.0 }, |mut c: ui.canvas.Ctx| {
         let i = 0u64
         while i <= 16u64 {
@@ -222,10 +279,7 @@ pub fn draw_gauge<Msg>(mut v: ui.View<Msg>, key: str, width: f32, temp: f32, col
             c.line(ui.canvas.Pt.new(tx, 19.0 - hgt), ui.canvas.Pt.new(tx, 19.0), ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.with_alpha(ui.Color.srgb(0xf2u8, 0xeau8, 0xdbu8, 1.0), a) })
             i += 1u64
         }
-        c.line(ui.canvas.Pt.new(0.0, 22.5), ui.canvas.Pt.new(width, 22.5), ui.canvas.StrokeStyle { width: 3.0, ink: track })
-        if pct > 0.0 {
-            c.line(ui.canvas.Pt.new(0.0, 22.5), ui.canvas.Pt.new(marker_x, 22.5), ui.canvas.StrokeStyle { width: 3.0, ink: color })
-        }
+        draw_meter_canvas_at(mut c, 0.0, 22.5, width, 3.0, seg, fill, track, color)
         c.line(ui.canvas.Pt.new(marker_x, 2.0), ui.canvas.Pt.new(marker_x, 24.0), ui.canvas.StrokeStyle { width: 2.0, ink: color })
         let d = 3.4
         c.tri_solid(ui.canvas.Pt.new(marker_x, 2.0 - d), ui.canvas.Pt.new(marker_x + d, 2.0), ui.canvas.Pt.new(marker_x, 2.0 + d), color, 0u32)

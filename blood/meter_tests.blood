@@ -1,0 +1,149 @@
+namespace kitsara
+
+fn meter_approx(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "segmented meter spans its width with full first and last segments" {
+    let widths: [f32; 5] = [72.0, 84.0, 98.0, 148.0, 300.0]
+    for w in widths {
+        let seg = meter_segments(w, 4.0, 2.0)
+        assert seg.count > 1u64
+        assert meter_approx(seg.seg_w, 4.0, 0.0001)
+        assert meter_approx(seg.pitch * (seg.count - 1u64).to_f32() + seg.seg_w, w, 0.001)
+        assert seg.pitch - seg.seg_w >= 2.0 - 0.0001
+        assert meter_approx(seg.duty, seg.seg_w / seg.pitch, 0.0001)
+        assert seg.duty > 0.0 && seg.duty < 1.0
+    }
+    assert meter_segments(72.0, 4.0, 2.0).count == 12u64
+    assert meter_segments(84.0, 4.0, 2.0).count == 14u64
+    assert meter_segments(98.0, 4.0, 2.0).count == 16u64
+    assert meter_segments(148.0, 4.0, 2.0).count == 25u64
+    assert meter_segments(300.0, 4.0, 2.0).count == 50u64
+}
+
+test "segmented meter degrades to one segment and ignores invalid widths" {
+    let zero = meter_segments(0.0, 4.0, 2.0)
+    assert zero.count == 0u64
+    let negative = meter_segments(-10.0, 4.0, 2.0)
+    assert negative.count == 0u64
+    let fzero: f32 = 0.0
+    let nan: f32 = fzero / fzero
+    assert meter_segments(nan, 4.0, 2.0).count == 0u64
+    let tiny = meter_segments(2.0, 4.0, 2.0)
+    assert tiny.count == 1u64
+    assert meter_approx(tiny.seg_w, 2.0, 0.0001)
+    assert meter_approx(tiny.pitch, 2.0, 0.0001)
+    assert tiny.duty == 1.0
+    let exact = meter_segments(4.0, 4.0, 2.0)
+    assert exact.count == 1u64 && exact.duty == 1.0
+}
+
+test "meter fill keeps the exact fraction instead of rounding or a minimum stub" {
+    assert meter_clamp_fraction(-0.25) == 0.0
+    assert meter_clamp_fraction(1.25) == 1.0
+    let fzero: f32 = 0.0
+    let nan: f32 = fzero / fzero
+    assert meter_clamp_fraction(nan) == 0.0
+    assert meter_fill_px(0.0, 98.0) == 0.0
+    assert meter_approx(meter_fill_px(0.004, 98.0), 0.392, 0.0001)
+    assert meter_approx(meter_fill_px(0.5, 84.0), 42.0, 0.0001)
+    assert meter_approx(meter_fill_px(1.0, 72.0), 72.0, 0.0001)
+    assert meter_fill_px(0.5, -10.0) == 0.0
+    assert meter_fill_px(nan, 98.0) == 0.0
+}
+
+test "meter canvas draws one track stroke and adds the fill only when nonzero" {
+    let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+    let track = ui.Color.srgb(40u8, 40u8, 40u8, 1.0)
+    let seg = meter_segments(98.0, 4.0, 2.0)
+    let empty = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 98.0, 4.0), 0u64)
+    draw_meter_canvas(mut empty, 98.0, 4.0, seg, 0.0, track, white)
+    assert ui.canvas.Ctx.len(empty) == 1u64
+    let partial = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 98.0, 4.0), 0u64)
+    draw_meter_canvas(mut partial, 98.0, 4.0, seg, meter_fill_px(0.25, 98.0), track, white)
+    assert ui.canvas.Ctx.len(partial) == 2u64
+    let full = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 98.0, 4.0), 0u64)
+    draw_meter_canvas(mut full, 98.0, 4.0, seg, 98.0, track, white)
+    assert ui.canvas.Ctx.len(full) == 2u64
+    let none = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 98.0, 4.0), 0u64)
+    draw_meter_canvas(mut none, 0.0, 4.0, seg, 0.0, track, white)
+    assert ui.canvas.Ctx.len(none) == 0u64
+}
+
+@derive(Eq, Copy)
+enum MeterTestMsg { Raise, Lower, Hotter, Cooler }
+
+@derive(Copy)
+struct MeterTestState {
+    pct: f32 = 25.0
+    temp: f32 = 45.0
+    gauge: bool = false
+}
+
+fn meter_test_draw(s: MeterTestState, mut v: ui.View<MeterTestMsg>) {
+    v.col("meter-root", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 120.0 }, gap: 0.0 }) { mut v =>
+        if s.gauge {
+            draw_gauge(mut v, "hero-gauge", 180.0, s.temp, ink_color(), track_color(), faint_color())
+        } else {
+            draw_meter(mut v, "test-bar", s.pct / 100.0, 98.0, 4.0, ink_color())
+        }
+    }
+}
+
+fn meter_test_update(mut s: MeterTestState, move msg: MeterTestMsg, move cmds: ui.Cmds<MeterTestMsg>) -> ui.Cmds<MeterTestMsg> {
+    match msg {
+        .Raise => { s.pct = 85.0 }
+        .Lower => { s.pct = 15.0 }
+        .Hotter => { s.temp = 95.0 }
+        .Cooler => { s.temp = 35.0 }
+    }
+    move cmds
+}
+
+const METER_TEST_MS: u64 = 1_000_000u64
+
+fn meter_test_frame(mut w: ui.Scene<MeterTestMsg>, mut s: MeterTestState, at_ms: u64) -> ui.engine.FrameKind {
+    let sh = ui.FakeShell {}
+    w.input_with(mut s, .Tick { now_ns: at_ms * METER_TEST_MS }, meter_test_draw, meter_test_update)
+    w.step_with(s, mut sh, ui.OutlineText {}, meter_test_draw)
+}
+
+test "meter value changes spring to the new fraction and settle" {
+    let (w, s) = (ui.Scene.open<MeterTestMsg>(64u64, 200.0, 120.0), MeterTestState {})
+    let _ = meter_test_frame(mut w, mut s, 1u64)
+    assert !w.wants_frame_now()
+    ui.dispatch_with(mut w, mut s, .Raise, meter_test_draw, meter_test_update)
+    let _ = meter_test_frame(mut w, mut s, 1u64)
+    assert w.wants_frame_now()
+    let mid = meter_test_frame(mut w, mut s, 120u64)
+    assert mid == ui.engine.FrameKind.Rebuild { cause: .Motion }
+    assert w.wants_frame_now()
+    let _ = meter_test_frame(mut w, mut s, 1000u64)
+    assert !w.wants_frame_now()
+    let idle = meter_test_frame(mut w, mut s, 1016u64)
+    assert idle is ui.engine.FrameKind.Idle
+}
+
+test "reduced motion snaps meter changes without extra frames" {
+    let (w, s) = (ui.Scene.open<MeterTestMsg>(64u64, 200.0, 120.0), MeterTestState {})
+    let _ = meter_test_frame(mut w, mut s, 1u64)
+    assert !w.wants_frame_now()
+    w.prefer(ui.MotionPref.Instant)
+    ui.dispatch_with(mut w, mut s, .Raise, meter_test_draw, meter_test_update)
+    let _ = meter_test_frame(mut w, mut s, 1u64)
+    assert !w.wants_frame_now()
+    let idle = meter_test_frame(mut w, mut s, 33u64)
+    assert idle is ui.engine.FrameKind.Idle
+}
+
+test "temperature gauge marker springs between readings" {
+    let (w, s) = (ui.Scene.open<MeterTestMsg>(64u64, 200.0, 120.0), MeterTestState { gauge: true })
+    let _ = meter_test_frame(mut w, mut s, 1u64)
+    assert !w.wants_frame_now()
+    ui.dispatch_with(mut w, mut s, .Hotter, meter_test_draw, meter_test_update)
+    let _ = meter_test_frame(mut w, mut s, 1u64)
+    assert w.wants_frame_now()
+    let _ = meter_test_frame(mut w, mut s, 1000u64)
+    assert !w.wants_frame_now()
+}
